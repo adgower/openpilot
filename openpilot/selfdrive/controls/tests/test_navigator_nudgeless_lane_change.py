@@ -24,12 +24,16 @@ class LaneChangeDrive:
     self.model.laneLineProbs = [.9] * 4
     self.model.roadEdgeStds = [.2, .2]
 
-  def step(self, *, advance=50_000_000, valid=True, active=True, refresh=True, prob=.8, attentive=True):
+  def step(self, *, advance=50_000_000, valid=True, active=True, refresh=True, prob=.8, attentive=True, dm_age=None, driver_frame_id=None):
     self.time += advance
+    self.model.frameId += 1
+    self.model.timestampEof = self.time - 60_000_000
     if refresh:
       self.cs.navigatorLeftBlindspotClearMonoTime = self.time
       self.cs.navigatorRightBlindspotClearMonoTime = self.time
-    self.helper.update(self.cs, active, prob, now_ns=self.time, inputs_valid=valid, model_data=self.model, driver_attentive=attentive)
+    timing = {} if dm_age is None else {"driver_monitoring_ns": self.time - dm_age,
+                                        "driver_frame_id": self.model.frameId if driver_frame_id is None else driver_frame_id}
+    self.helper.update(self.cs, active, prob, now_ns=self.time, inputs_valid=valid, model_data=self.model, driver_attentive=attentive, **timing)
     return self.helper.desire
 
   def signal(self, side="left"):
@@ -56,6 +60,20 @@ def test_mirror_glance_restarts_timer_and_preserves_blindspot_latch():
   occupied.cs.leftBlindspot = False
   assert all(occupied.step() == log.Desire.none for _ in range(30))
   assert occupied.helper.navigator_signal_blocked
+
+
+def test_pending_prompt_follows_current_hold_reason():
+  drive = LaneChangeDrive()
+  drive.signal()
+  assert drive.helper.navigator.wait_prompt == "waiting"
+  assert drive.step(attentive=False) == log.Desire.none
+  assert drive.helper.navigator.wait_prompt == "attentionUnconfirmed"
+  drive.model.init("roadEdges", 0)
+  assert drive.step() == log.Desire.none
+  assert drive.helper.navigator.wait_prompt == "laneUnconfirmed"
+  drive.model = LaneChangeDrive().model
+  assert drive.step() == log.Desire.none
+  assert drive.helper.navigator.wait_prompt == "waiting"
 
 
 @pytest.mark.parametrize(("side","expected"), [("left", log.Desire.laneChangeLeft), ("right", log.Desire.laneChangeRight)])
@@ -125,6 +143,65 @@ def test_held_signal_across_startup_or_engagement_is_not_an_intent():
   drive.cs.leftBlinker = True
   assert all(drive.step() == log.Desire.none for _ in range(20))
   assert not drive.helper.navigator_signal_blocked
+
+
+@pytest.mark.parametrize("interrupt", [None, "opening_lane", "geometry_lost", "geometry_gap", "monitor_gap", "repeat_monitor", "short_monitor",
+                                        "signal_off", "blindspot", "brake", "distracted", "stale_camera", "different_camera", "manual_nudge",
+                                        "skipped_road_frame", "skipped_driver_frame", "unknown_driver_frame", "short_geometry",
+                                        "missing_road_history", "missing_driver_history"])
+def test_verified_half_second_at_actual_model_input(interrupt):
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model
+
+  drive = LaneChangeDrive()
+  drive.step()
+  drive.cs.rightBlinker = True
+  drive.model.laneLineProbs = [.9, .9, .9, .1 if interrupt == "opening_lane" else .9]
+  drive.step(attentive=False, dm_age=40_000_000)
+  for i in range(8):
+    drive.model.laneLineProbs = [.9, .9, .9, .1 if interrupt == "geometry_lost" and i == 4 else .9]
+    drive.step(advance=105_000_000 if interrupt == "geometry_gap" and i == 5 else 50_000_000,
+               attentive=False, dm_age=40_000_000)
+  for i in range(10):
+    # The driver monitor publishes before the current model frame completes.
+    if interrupt == "missing_road_history" and i == 5:
+      drive.model.frameId += 1
+    drive.step(dm_age=95_000_000 if interrupt == "monitor_gap" and i == 5 else 40_000_000,
+               driver_frame_id=drive.model.frameId + 2 if interrupt == "missing_driver_history" and i == 5 else None)
+  assert drive.helper.lane_change_state == LaneChangeState.preLaneChange
+
+  now = drive.time + 12_000_000
+  dm_stamp = drive.time + 10_000_000
+  if interrupt == "repeat_monitor":
+    dm_stamp -= 50_000_000
+  elif interrupt == "short_monitor":
+    dm_stamp -= 1
+  drive.cs.canValid, drive.cs.gearShifter = True, "drive"
+  drive.cs.brakePressed = interrupt == "brake"
+  drive.cs.rightBlindspot = interrupt == "blindspot"
+  drive.cs.rightBlinker = interrupt != "signal_off"
+  if interrupt == "manual_nudge":
+    drive.cs.steeringPressed, drive.cs.steeringTorque = True, -1.
+  dm = log.DriverMonitoringState.new_message(activePolicy="vision")
+  frame_id = drive.model.frameId + 1
+  dm.driverCameraFrameId = 0 if interrupt == "unknown_driver_frame" else frame_id + int(interrupt == "skipped_driver_frame")
+  dm.visionPolicyState.faceDetected = True
+  dm.visionPolicyState.isDistracted = interrupt == "distracted"
+  class Inputs(dict):
+    pass
+  sm = Inputs(carState=drive.cs, carControl=SimpleNamespace(latActive=True), driverMonitoringState=dm)
+  sm.logMonoTime = {"carState": now, "carControl": now, "driverMonitoringState": dm_stamp}
+  sm.valid = sm.alive = dict.fromkeys(sm, True)
+  previous = messaging.new_message("modelV2", valid=True)
+  previous.modelV2.timestampEof = drive.model.timestampEof
+  if interrupt == "stale_camera":
+    previous.modelV2.timestampEof = now - 300_000_000
+  elif interrupt == "different_camera":
+    previous.modelV2.timestampEof -= 1
+  elif interrupt == "short_geometry":
+    drive.helper.navigator.first_lane_image_ns = drive.model.timestampEof - 499_999_999
+  result = navigator_desire_for_model(drive.helper, sm, previous, now - 20_000_000, now, frame_id + int(interrupt == "skipped_road_frame"))
+  assert result == (log.Desire.laneChangeRight if interrupt is None else log.Desire.none)
+  assert drive.helper.navigator_auto_maneuver == (interrupt is None)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

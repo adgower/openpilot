@@ -38,7 +38,16 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, *, now_ns=0, inputs_valid=False, model_data=None, driver_attentive=False):
+  def start_lane_change(self, automatic):
+    self.lane_change_state = LaneChangeState.laneChangeStarting
+    self.lane_change_timer = 0.0
+    self.desire = log.Desire.laneChangeLeft if self.lane_change_direction == LaneChangeDirection.left else log.Desire.laneChangeRight
+    if self.navigator is not None:
+      self.navigator.consume()
+      self.navigator_auto_maneuver = self.navigator_auto_pending = automatic
+
+  def update(self, carstate, lateral_active, lane_change_prob, *, now_ns=0, inputs_valid=False, model_data=None, driver_attentive=False,
+             driver_monitoring_ns=0, driver_frame_id=0):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -46,7 +55,7 @@ class DesireHelper:
     if self.navigator is not None:
       in_maneuver = self.lane_change_state == LaneChangeState.laneChangeStarting
       can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver,
-                                                    now_ns, inputs_valid, model_data, driver_attentive)
+                                                    now_ns, inputs_valid, model_data, driver_attentive, driver_monitoring_ns, driver_frame_id)
       self.navigator_signal_blocked = one_blinker and self.navigator.signal_blocked
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or not can_wait:
@@ -76,11 +85,7 @@ class DesireHelper:
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
         elif ((torque_applied and (self.navigator is None or driver_attentive)) or timed_request) and not blindspot_detected:
-          self.lane_change_state = LaneChangeState.laneChangeStarting
-          self.lane_change_timer = 0.0
-          if self.navigator is not None:
-            self.navigator.consume()
-            self.navigator_auto_maneuver = self.navigator_auto_pending = timed_request and not torque_applied
+          self.start_lane_change(timed_request and not torque_applied)
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL

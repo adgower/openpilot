@@ -6,6 +6,9 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 
 WAIT_NS = 500_000_000
 MAX_FRAME_GAP_NS = 150_000_000
+# Model and driver-monitor observations arrive at 20 Hz. A missed observation
+# invalidates the evidence used to start on a new input before inference.
+MAX_OBSERVATION_GAP_NS = 75_000_000
 PREPARE_TIMEOUT_NS = 10_000_000_000
 LANE_WIDTH_MIN = 2.75
 LANE_WIDTH_MAX = 4.75
@@ -50,8 +53,16 @@ class NavigatorLaneChange:
   def __init__(self):
     self.armed = False
     self.signal_blocked = False
+    self.wait_prompt = "waiting"
     self.signal_start_ns = 0
     self.clear_since_ns = 0
+    self.lane_visible_from_signal = False
+    self.first_lane_image_ns = 0
+    self.last_lane_image_ns = 0
+    self.last_lane_frame_id = 0
+    self.attention_since_ns = 0
+    self.last_attention_ns = 0
+    self.last_driver_frame_id = 0
     self.left = False
     self.last_frame_ns = 0
     self.left_block_before_signal: int | None = None
@@ -61,6 +72,11 @@ class NavigatorLaneChange:
     self.armed = False
     self.signal_start_ns = 0
     self.clear_since_ns = 0
+    self.lane_visible_from_signal = False
+    self.first_lane_image_ns = 0
+    self.last_lane_image_ns = 0
+    self.last_lane_frame_id = self.last_driver_frame_id = 0
+    self.attention_since_ns = self.last_attention_ns = 0
 
   def signal_permits_request(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
@@ -71,7 +87,17 @@ class NavigatorLaneChange:
   def first_pulse_permitted(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     return 0 <= now_ns - self.last_frame_ns <= MAX_FRAME_GAP_NS and self.signal_permits_request(cs, active, above_speed, now_ns)
 
-  def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive) -> tuple[bool, bool]:
+  def continuous_evidence_at_input(self, monitor_ns: int, driver_frame_id: int, image_ns: int, frame_id: int, now_ns: int) -> bool:
+    return (self.lane_visible_from_signal and self.last_frame_ns - self.signal_start_ns >= WAIT_NS
+            and self.last_lane_image_ns - self.first_lane_image_ns >= WAIT_NS
+            and frame_id == self.last_lane_frame_id + 1 and driver_frame_id == self.last_driver_frame_id + 1
+            and 0 < image_ns - self.last_lane_image_ns <= MAX_OBSERVATION_GAP_NS
+            and 0 <= now_ns - image_ns <= MAX_OBSERVATION_GAP_NS
+            and now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS and self.attention_since_ns > 0
+            and 0 < monitor_ns - self.last_attention_ns <= MAX_OBSERVATION_GAP_NS
+            and monitor_ns - self.attention_since_ns >= WAIT_NS and 0 <= now_ns - monitor_ns <= MAX_OBSERVATION_GAP_NS)
+
+  def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive, driver_monitoring_ns=0, driver_frame_id=0) -> tuple[bool, bool]:
     """Return whether the stock lane-change state may proceed and whether to request a timed start."""
     frame_gap = now_ns - self.last_frame_ns
     self.last_frame_ns = now_ns
@@ -91,7 +117,8 @@ class NavigatorLaneChange:
       return False, False
 
     one_blinker = cs.leftBlinker != cs.rightBlinker
-    if not self.signal_start_ns and one_blinker:
+    first_signal = not self.signal_start_ns and one_blinker
+    if first_signal:
       self.left = cs.leftBlinker
       self.signal_start_ns = now_ns
     if not (valid and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS
@@ -100,12 +127,39 @@ class NavigatorLaneChange:
       self.consume()
       return False, False
 
+    track_lane = first_signal or self.lane_visible_from_signal
+    visible = (driver_attentive or track_lane) and adjacent_lane_visible(model, self.left)
+    image_ns = model.timestampEof if visible and track_lane else 0
+    frame_id = model.frameId if image_ns else 0
+    if first_signal:
+      self.first_lane_image_ns = image_ns
+    self.lane_visible_from_signal = (track_lane and visible and frame_id > 0 and 0 < image_ns <= now_ns and 0 < frame_gap <= MAX_OBSERVATION_GAP_NS
+                                     and (first_signal or (frame_id == self.last_lane_frame_id + 1 and
+                                          0 < image_ns - self.last_lane_image_ns <= MAX_OBSERVATION_GAP_NS)))
+    self.last_lane_image_ns = image_ns
+    self.last_lane_frame_id = frame_id
+    # SubMaster can return the same monitor report twice or skip a report.
+    # Only consecutive driver-camera frames can extend the early-start interval.
+    if self.lane_visible_from_signal and driver_attentive and driver_frame_id > 0 and 0 < driver_monitoring_ns <= now_ns:
+      repeated = driver_frame_id == self.last_driver_frame_id and driver_monitoring_ns == self.last_attention_ns
+      consecutive = driver_frame_id == self.last_driver_frame_id + 1 and 0 < driver_monitoring_ns - self.last_attention_ns <= MAX_OBSERVATION_GAP_NS
+      if not self.attention_since_ns or not (repeated or consecutive):
+        self.attention_since_ns = driver_monitoring_ns
+      self.last_attention_ns = driver_monitoring_ns
+      self.last_driver_frame_id = driver_frame_id
+    else:
+      self.attention_since_ns = self.last_attention_ns = 0
+      self.last_driver_frame_id = 0
+
     if not driver_attentive:
+      self.wait_prompt = "attentionUnconfirmed"
       self.clear_since_ns = 0
       return True, False
-    if not adjacent_lane_visible(model, self.left):
+    if not visible:
+      self.wait_prompt = "laneUnconfirmed"
       self.clear_since_ns = 0
       return True, False
+    self.wait_prompt = "waiting"
     if not self.clear_since_ns:
       self.clear_since_ns = now_ns
     return True, now_ns - self.clear_since_ns >= WAIT_NS

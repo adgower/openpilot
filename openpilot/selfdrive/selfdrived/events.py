@@ -234,16 +234,16 @@ def pre_lane_change_alert(side: str, mici: bool = False) -> AlertCallbackType:
   def prompt(first: str, second: str) -> Alert:
     return Alert(first, second, AlertStatus.normal, size, Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
   stock = prompt(f"Steer {side}", "Confirm Lane Change") if mici else prompt(f"Steer {side} to Start Lane Change Once Safe", "")
-  waiting = prompt(f"Check {side} Lane", "Waiting for Clear Lane" if mici else "")
-  again = prompt("Cancel and Signal Again", "Check Adjacent Lane" if mici else "")
+  check_side = f"Check {side} Lane" if mici else ""
+  prompts = {
+    'waiting': prompt("Lane Change Pending", check_side),
+    'signalAgain': prompt("Cancel and Signal Again", "Check Adjacent Lane" if mici else ""),
+    'laneUnconfirmed': prompt(f"{side} Lane Unconfirmed", "Check Lane Markings" if mici else ""),
+    'attentionUnconfirmed': prompt("Checking Driver Attention", check_side),
+  }
 
   def alert(CP, CS, sm, metric, soft_disable_time, personality):
-    mode = sm['modelV2'].meta.navigatorLaneChangePrompt
-    if mode == 'waiting':
-      return waiting
-    if mode == 'signalAgain':
-      return again
-    return stock
+    return prompts.get(str(sm['modelV2'].meta.navigatorLaneChangePrompt), stock)
   return alert
 
 

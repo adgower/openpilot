@@ -1133,6 +1133,8 @@ struct ModelDataV2 {
       stock @0;
       waiting @1;
       signalAgain @2;
+      laneUnconfirmed @3;
+      attentionUnconfirmed @4;
     }
 
     deprecated :group {
@@ -2203,6 +2205,7 @@ struct DriverMonitoringStateDEPRECATED @0xb83cda094a1da284 {
 }
 
 struct DriverMonitoringState {
+  driverCameraFrameId @16 :UInt32;
   lockout @0 :Bool;
   lockoutCount @15 :Int8;
   lockoutMinutesRemaining @11 :Int8;

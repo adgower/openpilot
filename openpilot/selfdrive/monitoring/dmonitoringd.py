@@ -30,6 +30,7 @@ def dmonitoringd_thread():
 
     # publish
     dat = DM.get_state_packet(valid=valid)
+    dat.driverMonitoringState.driverCameraFrameId = sm['driverStateV2'].frameId
     pm.send('driverMonitoringState', dat)
 
     # load live always-on toggle

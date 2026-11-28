@@ -74,13 +74,21 @@ def navigator_driver_attentive(dm) -> bool:
   return dm.activePolicy == "vision" and dm.visionPolicyState.faceDetected and not dm.visionPolicyState.isDistracted
 
 
-def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, now_ns: int):
-  if dh.navigator_auto_pending:
-    cs = sm["carState"]
-    if not (previous_model_msg is not None and previous_model_msg.modelV2.timestampEof < frame_eof_ns <= now_ns
-            and navigator_lane_change_inputs_valid(sm, previous_model_msg, now_ns) and navigator_driver_attentive(sm["driverMonitoringState"])
-            and dh.navigator.first_pulse_permitted(cs, sm["carControl"].latActive, cs.vEgo >= LANE_CHANGE_SPEED_MIN, now_ns)):
-      dh.cancel_automatic_maneuver()
+def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, now_ns: int, frame_id: int = 0):
+  pending = dh.navigator_auto_pending
+  if not pending and (dh.navigator is None or dh.lane_change_state != log.LaneChangeState.preLaneChange
+                      or previous_model_msg is None or previous_model_msg.modelV2.timestampEof != dh.navigator.last_lane_image_ns
+                      or not dh.navigator.continuous_evidence_at_input(sm.logMonoTime["driverMonitoringState"], sm["driverMonitoringState"].driverCameraFrameId,
+                                                                        frame_eof_ns, frame_id, now_ns)):
+    return dh.desire
+  cs = sm["carState"]
+  current = (previous_model_msg is not None and previous_model_msg.modelV2.timestampEof < frame_eof_ns <= now_ns
+             and navigator_lane_change_inputs_valid(sm, previous_model_msg, now_ns) and navigator_driver_attentive(sm["driverMonitoringState"])
+             and dh.navigator.first_pulse_permitted(cs, sm["carControl"].latActive, cs.vEgo >= LANE_CHANGE_SPEED_MIN, now_ns))
+  if pending and not current:
+    dh.cancel_automatic_maneuver()
+  elif not pending and current and not cs.steeringPressed:
+    dh.start_lane_change(automatic=True)
   return dh.desire
 
 
@@ -417,8 +425,8 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    desire = (navigator_desire_for_model(DH, sm, modelv2_send, meta_main.timestamp_eof, time.monotonic_ns())
-              if DH.navigator_auto_pending else DH.desire)
+    desire = (navigator_desire_for_model(DH, sm, modelv2_send, meta_main.timestamp_eof, time.monotonic_ns(), meta_main.frame_id)
+              if DH.navigator_auto_pending or (DH.navigator is not None and DH.lane_change_state == log.LaneChangeState.preLaneChange) else DH.desire)
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -506,11 +514,12 @@ def main(demo=False):
         now_ns = time.monotonic_ns()
         DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, now_ns=now_ns,
                   inputs_valid=navigator_lane_change_inputs_valid(sm, modelv2_send, now_ns), model_data=modelv2_send.modelV2,
-                  driver_attentive=navigator_driver_attentive(sm["driverMonitoringState"]))
+                  driver_attentive=navigator_driver_attentive(sm["driverMonitoringState"]), driver_monitoring_ns=sm.logMonoTime["driverMonitoringState"],
+                  driver_frame_id=sm["driverMonitoringState"].driverCameraFrameId)
         if DH.navigator_signal_blocked:
           modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'signalAgain'
         elif DH.lane_change_state == log.LaneChangeState.preLaneChange:
-          modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'waiting'
+          modelv2_send.modelV2.meta.navigatorLaneChangePrompt = DH.navigator.wait_prompt
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 

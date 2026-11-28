@@ -81,7 +81,8 @@ def test_camera_vehicle_and_driver_gates():
 @pytest.mark.parametrize("mici", [True, False])
 def test_serialized_lane_prompt(mici):
   callback = pre_lane_change_alert("Right", mici)
-  for mode, text in [("stock", "Steer Right"), ("waiting", "Check Right Lane"), ("signalAgain", "Cancel and Signal Again")]:
+  for mode, text in [("stock", "Steer Right"), ("waiting", "Lane Change Pending"), ("signalAgain", "Cancel and Signal Again"),
+                     ("laneUnconfirmed", "Right Lane Unconfirmed"), ("attentionUnconfirmed", "Checking Driver Attention")]:
     msg = camera()
     if mode != "stock":
       msg.modelV2.meta.navigatorLaneChangePrompt = mode
