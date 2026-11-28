@@ -1127,7 +1127,13 @@ struct ModelDataV2 {
     hardBrakePredicted @7 :Bool;
     laneChangeState @8 :LaneChangeState;
     laneChangeDirection @9 :LaneChangeDirection;
+    navigatorLaneChangePrompt @10 :NavigatorLaneChangePrompt;
 
+    enum NavigatorLaneChangePrompt {
+      stock @0;
+      waiting @1;
+      signalAgain @2;
+    }
 
     deprecated :group {
       brakeDisengageProb @2 :Float32;

@@ -27,6 +27,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
+from opendbc.car.ford.values import CAR as FORD, FordFlags
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected, usb_host_connected
@@ -48,6 +49,29 @@ LAT_SMOOTH_SECONDS = 0.1
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+
+
+def navigator_nudgeless_enabled(cp, params) -> bool:
+  required = FordFlags.CANFD | FordFlags.HAS_BSM
+  return (cp.brand == "ford" and cp.carFingerprint == FORD.LINCOLN_NAVIGATOR_MK4 and cp.flags & required == required
+          and not cp.passive and not cp.dashcamOnly and params.get_bool("FordPrefNudgelessLaneChange"))
+
+
+def navigator_lane_change_inputs_valid(sm, model_msg, now_ns: int) -> bool:
+  eof = model_msg.modelV2.timestampEof
+  if not model_msg.valid or eof <= 0 or not 0 <= now_ns - eof <= 250_000_000:
+    return False
+  for service, max_age in (("carState", 150_000_000), ("carControl", 150_000_000), ("driverMonitoringState", 250_000_000)):
+    stamp = sm.logMonoTime[service]
+    if not (sm.valid[service] and sm.alive[service] and stamp > 0 and 0 <= now_ns - stamp <= max_age):
+      return False
+  cs, dm = sm["carState"], sm["driverMonitoringState"]
+  return (cs.canValid and cs.gearShifter == "drive" and not (dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel)
+          and dm.alertLevel == "none")
+
+
+def navigator_driver_attentive(dm) -> bool:
+  return dm.activePolicy == "vision" and dm.visionPolicyState.faceDetected and not dm.visionPolicyState.isDistracted
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -346,7 +370,7 @@ def main(demo=False):
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
 
-  DH = DesireHelper()
+  DH = DesireHelper(navigator_nudgeless=not demo and navigator_nudgeless_enabled(CP, params))
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -463,7 +487,17 @@ def main(demo=False):
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
+      if DH.navigator is None:
+        DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
+      else:
+        now_ns = time.monotonic_ns()
+        DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, now_ns=now_ns,
+                  inputs_valid=navigator_lane_change_inputs_valid(sm, modelv2_send, now_ns), model_data=modelv2_send.modelV2,
+                  driver_attentive=navigator_driver_attentive(sm["driverMonitoringState"]))
+        if DH.navigator_signal_blocked:
+          modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'signalAgain'
+        elif DH.lane_change_state == log.LaneChangeState.preLaneChange:
+          modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'waiting'
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 

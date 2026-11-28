@@ -229,6 +229,24 @@ def get_display_speed(speed_ms: float, metric: bool) -> str:
 AlertCallbackType = Callable[[car.CarParams, car.CarState, messaging.SubMaster, bool, int, log.ControlsState], Alert]
 
 
+def pre_lane_change_alert(side: str, mici: bool = False) -> AlertCallbackType:
+  size = AlertSize.mid if mici else AlertSize.small
+  def prompt(first: str, second: str) -> Alert:
+    return Alert(first, second, AlertStatus.normal, size, Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
+  stock = prompt(f"Steer {side}", "Confirm Lane Change") if mici else prompt(f"Steer {side} to Start Lane Change Once Safe", "")
+  waiting = prompt(f"Check {side} Lane", "Waiting for Clear Lane" if mici else "")
+  again = prompt("Cancel and Signal Again", "Check Adjacent Lane" if mici else "")
+
+  def alert(CP, CS, sm, metric, soft_disable_time, personality):
+    mode = sm['modelV2'].meta.navigatorLaneChangePrompt
+    if mode == 'waiting':
+      return waiting
+    if mode == 'signalAgain':
+      return again
+    return stock
+  return alert
+
+
 def soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
   def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
     if soft_disable_time < int(0.5 / DT_CTRL):
@@ -592,19 +610,11 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.preLaneChangeLeft: {
-    ET.WARNING: Alert(
-      "Steer Left to Start Lane Change Once Safe",
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+    ET.WARNING: pre_lane_change_alert("Left"),
   },
 
   EventName.preLaneChangeRight: {
-    ET.WARNING: Alert(
-      "Steer Right to Start Lane Change Once Safe",
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+    ET.WARNING: pre_lane_change_alert("Right"),
   },
 
   EventName.laneChangeBlocked: {
@@ -1042,18 +1052,10 @@ if HARDWARE.get_device_type() == 'mici':
         Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
     },
     EventName.preLaneChangeLeft: {
-      ET.WARNING: Alert(
-        "Steer Left",
-        "Confirm Lane Change",
-        AlertStatus.normal, AlertSize.mid,
-        Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+      ET.WARNING: pre_lane_change_alert("Left", mici=True),
     },
     EventName.preLaneChangeRight: {
-      ET.WARNING: Alert(
-        "Steer Right",
-        "Confirm Lane Change",
-        AlertStatus.normal, AlertSize.mid,
-        Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+      ET.WARNING: pre_lane_change_alert("Right", mici=True),
     },
     EventName.laneChangeBlocked: {
       ET.WARNING: Alert(

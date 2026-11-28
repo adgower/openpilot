@@ -1,6 +1,6 @@
 # Turn-signal lane changes on the Navigator
 
-## Proposed on-device behavior
+## Using the Comma 4 switch
 
 **Settings → Driving → Nudgeless lane changes** is a single switch, off by default and editable while parked. With the switch off, the existing steering-nudge behavior applies. With it on, the driver checks the adjacent lane and signals. Active lateral assistance may request one lane change after the signal and destination-side checks have been continuously eligible for 0.5 seconds. The existing 20 mph lane-change minimum applies. The driver remains responsible for selecting a safe gap.
 
@@ -10,7 +10,9 @@ Use the normal model lane-change request and steering controller. Keep OEM ACC, 
 
 For the intended side, require a recent physical Ford camera-bus status message, the blind-spot system enabled, a healthy sensor, and clear detection and warning-lamp fields. An old message, a sensor fault, or a startup default cannot authorize a lane change. Check for an available adjacent lane and inhibit an automatic request at a road edge. A vehicle outside the sensors’ coverage can still be present.
 
-Two behaviors are possible when a vehicle occupies the blind spot during the delay. Requiring the driver to cancel and signal again gives the driver control of when to start after the car passes. Waiting for another continuous 0.5 seconds of clear reports allows the maneuver to begin on the same signal after a gap appears. The proposed default is to require a fresh signal. This is the remaining driver-facing choice.
+If a blind-spot warning appears while the signal is on, cancel the signal, check the lane, and signal again when you choose a new gap. Clearing the warning alone cannot start the maneuver. A sensor fault or a blind-spot report older than 450 ms also cancels the pending request. The automatic start requires recent vehicle, camera and attentive driver-monitoring data. The switch takes effect the next drive.
+
+The camera check looks for both markings of the adjacent lane and sufficient distance to the road edge at roughly 5, 15 and 25 metres ahead. Uncertain markings reset the half-second timer. A same-direction steering nudge still uses the standard lane-change request when the vehicle and blind-spot checks permit it.
 
 ## Evidence and checks
 

@@ -1,0 +1,95 @@
+import math
+
+from opendbc.car.ford.blindspot import MAX_BLINDSPOT_AGE_NS
+from openpilot.selfdrive.modeld.constants import ModelConstants
+
+
+WAIT_NS = 500_000_000
+MAX_FRAME_GAP_NS = 150_000_000
+PREPARE_TIMEOUT_NS = 10_000_000_000
+LANE_WIDTH_MIN = 2.75
+LANE_WIDTH_MAX = 4.75
+GEOMETRY_INDICES = tuple(min(range(len(ModelConstants.X_IDXS)), key=lambda i: abs(ModelConstants.X_IDXS[i] - x)) for x in (5., 15., 25.))
+
+
+def adjacent_lane_visible(model, left: bool) -> bool:
+  if model is None or len(model.laneLines) != 4 or len(model.laneLineProbs) != 4 or len(model.roadEdges) != 2 or len(model.roadEdgeStds) != 2:
+    return False
+  inner, outer, edge = (1, 0, 0) if left else (2, 3, 1)
+  if not all(.70 <= model.laneLineProbs[i] <= 1. for i in (inner, outer)):
+    return False
+  edge_std = model.roadEdgeStds[edge]
+  if not math.isfinite(edge_std) or edge_std < 0.:
+    return False
+  lines = (model.laneLines[inner], model.laneLines[outer], model.roadEdges[edge])
+  if any(len(line.y) != ModelConstants.IDX_N or len(line.x) != ModelConstants.IDX_N for line in lines):
+    return False
+  direction = -1 if left else 1  # model coordinates are positive to the right
+  for i in GEOMETRY_INDICES:
+    if any(line.x[i] != ModelConstants.X_IDXS[i] for line in lines):
+      return False
+    boundary, outside, road_edge = (line.y[i] for line in lines)
+    width = direction * (outside - boundary)
+    edge_clearance = direction * (road_edge - boundary) - 2. * edge_std
+    if not (LANE_WIDTH_MIN <= width <= LANE_WIDTH_MAX and math.isfinite(edge_clearance) and edge_clearance >= LANE_WIDTH_MIN):
+      return False
+  return True
+
+
+class NavigatorLaneChange:
+  def __init__(self):
+    self.armed = False
+    self.signal_blocked = False
+    self.signal_start_ns = 0
+    self.clear_since_ns = 0
+    self.left = False
+    self.last_frame_ns = 0
+
+  def consume(self):
+    self.armed = False
+    self.signal_start_ns = 0
+    self.clear_since_ns = 0
+
+  def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive) -> tuple[bool, bool]:
+    """Return whether the stock lane-change state may proceed and whether to request a timed start."""
+    frame_gap = now_ns - self.last_frame_ns
+    self.last_frame_ns = now_ns
+    if in_maneuver:
+      return True, False
+    if not cs.leftBlinker and not cs.rightBlinker:
+      self.consume()
+      self.armed = active and valid and now_ns > 0
+      self.signal_blocked = False
+      return False, False
+    if not self.armed:
+      return False, False
+
+    one_blinker = cs.leftBlinker != cs.rightBlinker
+    if not self.signal_start_ns and one_blinker:
+      self.left = cs.leftBlinker
+      self.signal_start_ns = now_ns
+    if self.left:
+      clear_ns, block_ns = cs.navigatorLeftBlindspotClearMonoTime, cs.navigatorLeftBlindspotBlockMonoTime
+      blindspot = cs.leftBlindspot
+    else:
+      clear_ns, block_ns = cs.navigatorRightBlindspotClearMonoTime, cs.navigatorRightBlindspotBlockMonoTime
+      blindspot = cs.rightBlindspot
+
+    fresh_clear = clear_ns > 0 and 0 <= now_ns - clear_ns <= MAX_BLINDSPOT_AGE_NS
+    no_warning = not blindspot and (block_ns == 0 or 0 < block_ns < min(clear_ns, self.signal_start_ns))
+    opposing = cs.steeringPressed and (cs.steeringTorque < 0 if self.left else cs.steeringTorque > 0)
+    if not (one_blinker and self.left == cs.leftBlinker and active and above_speed and math.isfinite(cs.vEgo) and valid and fresh_clear and no_warning
+            and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS) or cs.brakePressed or opposing:
+      self.signal_blocked = self.signal_start_ns != 0
+      self.consume()
+      return False, False
+
+    if not driver_attentive:
+      self.clear_since_ns = 0
+      return True, False
+    if not adjacent_lane_visible(model, self.left):
+      self.clear_since_ns = 0
+      return True, False
+    if not self.clear_since_ns:
+      self.clear_since_ns = now_ns
+    return True, now_ns - self.clear_since_ns >= WAIT_NS

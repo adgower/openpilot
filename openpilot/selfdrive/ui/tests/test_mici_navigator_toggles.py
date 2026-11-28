@@ -3,8 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from opendbc.car.ford.values import FordFlags
+from openpilot.common.params import Params, ParamKeyType
+
 SOURCE = Path(__file__).parents[1] / 'mici/layouts/settings/driving.py'
 KEYS = ('FordPrefSteerAngleCurvature', 'FordPrefLowSpeedGain')
+NUDGELESS = 'FordPrefNudgelessLaneChange'
 
 
 class Widget:
@@ -38,10 +42,12 @@ def layout():
   cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DrivingLayoutMici')
   params = Mock()
   params.get_bool.side_effect = lambda key: key in KEYS
-  state = SimpleNamespace(params=params, started=False, engaged=False,
-                          CP=SimpleNamespace(brand='ford', carFingerprint='LINCOLN_NAVIGATOR_MK4', flags=1),
+  state = SimpleNamespace(params=params, started=False, ignition=False, engaged=False,
+                          CP=SimpleNamespace(brand='ford', carFingerprint='LINCOLN_NAVIGATOR_MK4', flags=FordFlags.CANFD,
+                                             passive=False, dashcamOnly=False),
                           add_engaged_transition_callback=Mock(), update_params=Mock(), has_longitudinal_control=True)
-  env = {'NavScroller': Nav, 'ui_state': state, 'gui_app': Mock(), 'restart_needed_callback': Mock(),
+  env = {'NavScroller': Nav, 'ui_state': state, 'gui_app': Mock(), 'restart_needed_callback': Mock(), 'FordFlags': FordFlags,
+         'NUDGELESS': NUDGELESS,
          'BigMultiParamToggle': Widget, 'BigToggle': Widget, 'BigParamControl': Widget,
          'InitialCruiseSpeedButton': Widget}
   exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), 'exec'), env)
@@ -79,3 +85,48 @@ def test_offroad_callbacks_save_and_request_next_start():
     ((KEYS[0], False), {'block': True}), (('OnroadCycleRequested', True), {'block': True}),
     ((KEYS[1], False), {'block': True}), (('OnroadCycleRequested', True), {'block': True}),
   ]
+
+
+def test_nudgeless_default_and_persistence_without_restart(tmp_path):
+  params = Params(str(tmp_path))
+  assert params.get_type(NUDGELESS) == ParamKeyType.BOOL
+  assert params.get_default_value(NUDGELESS) is False
+  obj, state = layout()
+  state.params = params
+  state.CP.flags |= FordFlags.HAS_BSM
+  tile = obj._navigator_toggles[NUDGELESS]
+  assert tile in obj.widgets and tile.visible() and tile.enabled()
+  for value in (True, False):
+    tile.callback(value)
+    assert Params(str(tmp_path)).get_bool(NUDGELESS) is value
+    assert params.get('OnroadCycleRequested') is None
+    obj._update_toggles()
+    assert tile.checked is value
+
+
+def test_nudgeless_refuses_onroad_and_unsupported_vehicles():
+  obj, state = layout()
+  tile = obj._navigator_toggles[NUDGELESS]
+  cp = state.CP
+  for flags in (FordFlags.CANFD, FordFlags.HAS_BSM, 0):
+    cp.flags = flags
+    assert not tile.visible() and not tile.enabled()
+    tile.callback(True)
+  cp.flags = FordFlags.CANFD | FordFlags.HAS_BSM
+  for flag in ('passive', 'dashcamOnly'):
+    setattr(cp, flag, True)
+    assert not tile.visible() and not tile.enabled()
+    tile.callback(True)
+    setattr(cp, flag, False)
+  for started, ignition in ((False, True), (True, True)):
+    state.started, state.ignition = started, ignition
+    assert tile.visible() and not tile.enabled()
+    tile.callback(True)
+  state.started = state.ignition = False
+  cp.carFingerprint = 'FORD_EXPEDITION_MK4'
+  assert not tile.visible() and not tile.enabled()
+  tile.callback(True)
+  state.CP = None
+  assert not tile.visible() and not tile.enabled()
+  tile.callback(True)
+  state.params.put_bool.assert_not_called()

@@ -1,6 +1,6 @@
 ### Navigator baseline, November 28
 
-The Comma reported openpilot `085274a95` with paired opendbc `8bbb6b23`. This build includes the Navigator camera heartbeat fix, Ford wheel-target steering, OEM ACC and Vision Curve Speed with the 1.20/0.97 steering tune. The local baseline now incorporates upstream master `783741475`. The proposed native Driving toggle for half-second turn-signal lane changes is in the [feature plan](NUDGELESS_LANE_CHANGES.md).
+The Navigator baseline includes Ford wheel-target steering with the 1.20/0.97 tune, the camera heartbeat fix, OEM ACC and Vision Curve Speed. It incorporates upstream master `783741475`. **Settings → Driving → Nudgeless lane changes** adds optional half-second turn-signal lane changes with Ford blind-spot monitoring on the Comma 4. The switch defaults off. [Operating instructions and validation](NUDGELESS_LANE_CHANGES.md)
 
 [Current body-confirmed high-speed integration and validation](HIGH_SPEED_20261018.md).
 

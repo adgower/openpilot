@@ -10,23 +10,34 @@ LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 
 class DesireHelper:
-  def __init__(self):
+  def __init__(self, navigator_nudgeless=False):
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.prev_one_blinker = False
     self.desire = log.Desire.none
+    self.navigator = None
+    self.navigator_signal_blocked = False
+    if navigator_nudgeless:
+      from openpilot.selfdrive.controls.lib.navigator_lane_change import NavigatorLaneChange
+      self.navigator = NavigatorLaneChange()
 
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob):
+  def update(self, carstate, lateral_active, lane_change_prob, *, now_ns=0, inputs_valid=False, model_data=None, driver_attentive=False):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+    can_wait, timed_request = True, False
+    if self.navigator is not None:
+      in_maneuver = self.lane_change_state == LaneChangeState.laneChangeStarting
+      can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver,
+                                                    now_ns, inputs_valid, model_data, driver_attentive)
+      self.navigator_signal_blocked = one_blinker and self.navigator.signal_blocked
 
-    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or not can_wait:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
@@ -52,16 +63,18 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif torque_applied and not blindspot_detected:
+        elif ((torque_applied and (self.navigator is None or driver_attentive)) or timed_request) and not blindspot_detected:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
+          if self.navigator is not None:
+            self.navigator.consume()
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
         if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker:
+          if one_blinker and self.navigator is None:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
           else:

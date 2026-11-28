@@ -1,0 +1,236 @@
+from types import SimpleNamespace
+
+import pytest
+
+from openpilot.cereal import log, messaging
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState
+from openpilot.selfdrive.modeld.constants import ModelConstants
+
+
+class LaneChangeDrive:
+  def __init__(self, enabled=True):
+    self.helper = DesireHelper(navigator_nudgeless=enabled)
+    self.time = 10_000_000_000
+    self.cs = SimpleNamespace(leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+                              navigatorLeftBlindspotClearMonoTime=0, navigatorRightBlindspotClearMonoTime=0,
+                              navigatorLeftBlindspotBlockMonoTime=0, navigatorRightBlindspotBlockMonoTime=0,
+                              brakePressed=False, steeringPressed=False, steeringTorque=0., vEgo=25.)
+    self.model = messaging.new_message("modelV2").modelV2
+    self.model.init("laneLines", 4)
+    self.model.init("roadEdges", 2)
+    for line, y in zip([*self.model.laneLines, *self.model.roadEdges], (-5.4, -1.8, 1.8, 5.4, -7., 7.), strict=True):
+      line.x = ModelConstants.X_IDXS
+      line.y = [y] * ModelConstants.IDX_N
+    self.model.laneLineProbs = [.9] * 4
+    self.model.roadEdgeStds = [.2, .2]
+
+  def step(self, *, advance=50_000_000, valid=True, active=True, refresh=True, prob=.8, attentive=True):
+    self.time += advance
+    if refresh:
+      self.cs.navigatorLeftBlindspotClearMonoTime = self.time
+      self.cs.navigatorRightBlindspotClearMonoTime = self.time
+    self.helper.update(self.cs, active, prob, now_ns=self.time, inputs_valid=valid, model_data=self.model, driver_attentive=attentive)
+    return self.helper.desire
+
+  def signal(self, side="left"):
+    self.step()
+    setattr(self.cs, side + "Blinker", True)
+    self.step()
+
+
+def test_mirror_glance_restarts_timer_and_preserves_blindspot_latch():
+  drive = LaneChangeDrive()
+  drive.signal()
+  for _ in range(8):
+    assert drive.step() == log.Desire.none
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
+  assert drive.step(attentive=False) == log.Desire.none
+  drive.cs.steeringPressed = False
+  for _ in range(10):
+    assert drive.step() == log.Desire.none
+  assert drive.step() == log.Desire.laneChangeLeft
+  occupied = LaneChangeDrive()
+  occupied.signal()
+  occupied.cs.leftBlindspot = True
+  occupied.step(attentive=False)
+  occupied.cs.leftBlindspot = False
+  assert all(occupied.step() == log.Desire.none for _ in range(30))
+  assert occupied.helper.navigator_signal_blocked
+
+
+@pytest.mark.parametrize(("side","expected"), [("left", log.Desire.laneChangeLeft), ("right", log.Desire.laneChangeRight)])
+def test_half_second_requires_full_interval_and_starts_once(side, expected):
+  drive = LaneChangeDrive()
+  drive.signal(side)
+  for _ in range(9):
+    assert drive.step() == log.Desire.none
+  assert drive.step() == expected
+  for _ in range(30):
+    drive.step(prob=0.)
+  assert drive.helper.desire == log.Desire.none
+  assert not drive.helper.navigator_signal_blocked
+  assert all(drive.step() == log.Desire.none for _ in range(25))
+  setattr(drive.cs, side + "Blinker", False)
+  drive.signal(side)
+  for _ in range(10):
+    result = drive.step()
+  assert result == expected
+
+
+@pytest.mark.parametrize("interrupt", ["occupied","warning_between_ticks","stale","future","never_seen","brake","opposite_torque","side_change",
+                                      "hazard","lateral_off","invalid","gap","rewind","speed"])
+def test_interruption_requires_fresh_driver_signal(interrupt):
+  drive = LaneChangeDrive()
+  drive.signal()
+  for _ in range(6):
+    drive.step()
+  cs = drive.cs
+  if interrupt == "occupied":
+    cs.leftBlindspot = True
+  elif interrupt == "warning_between_ticks":
+    cs.navigatorLeftBlindspotBlockMonoTime = drive.time + 3_000_000
+  elif interrupt in ("stale","future","never_seen"):
+    cs.navigatorLeftBlindspotClearMonoTime = {"stale":drive.time-500_000_000, "future":drive.time+90_000_000,"never_seen":0}[interrupt]
+  elif interrupt == "brake":
+    cs.brakePressed = True
+  elif interrupt == "opposite_torque":
+    cs.steeringPressed, cs.steeringTorque = True, -1.
+  elif interrupt == "side_change":
+    cs.leftBlinker, cs.rightBlinker = False, True
+  elif interrupt == "hazard":
+    cs.rightBlinker = True
+  elif interrupt == "speed":
+    cs.vEgo = 2.
+  assert drive.step(advance={"gap":250_000_000, "rewind":-10_000_000}.get(interrupt, 50_000_000),
+                    valid=interrupt!="invalid", active=interrupt!="lateral_off",
+                    refresh=interrupt not in ("stale","future","never_seen")) == log.Desire.none
+  cs.leftBlindspot = cs.brakePressed = cs.steeringPressed = cs.rightBlinker = False
+  cs.leftBlinker, cs.vEgo = True, 25.
+  assert all(drive.step() == log.Desire.none for _ in range(22))
+  assert drive.helper.navigator_signal_blocked
+  cs.leftBlinker = False
+  drive.signal()
+  for _ in range(10):
+    result = drive.step()
+  assert result == log.Desire.laneChangeLeft
+
+
+def test_held_signal_across_startup_or_engagement_is_not_an_intent():
+  drive = LaneChangeDrive()
+  drive.cs.leftBlinker = True
+  assert all(drive.step() == log.Desire.none for _ in range(20))
+  assert not drive.helper.navigator_signal_blocked
+  drive.cs.leftBlinker = False
+  drive.step(active=False)
+  drive.cs.leftBlinker = True
+  assert all(drive.step() == log.Desire.none for _ in range(20))
+  assert not drive.helper.navigator_signal_blocked
+
+
+@pytest.mark.parametrize("problem", ["missing_lines","low_outer","low_inner","wrong_side","too_narrow","too_wide","road_edge","uncertain_edge",
+                                    "short_y","nonfinite","negative_std","wrong_x"])
+def test_geometry_vetoes_automatic_start_and_allows_deliberate_nudge(problem):
+  drive = LaneChangeDrive()
+  m = drive.model
+  if problem == "missing_lines":
+    m.init("laneLines", 0)
+  elif problem in ("low_outer", "low_inner"):
+    probs = list(m.laneLineProbs)
+    probs[int(problem=="low_inner")] = .69
+    m.laneLineProbs = probs
+  elif problem in ("wrong_side","too_narrow","too_wide","nonfinite"):
+    ys = list(m.laneLines[0].y)
+    ys[9] = {"wrong_side":0., "too_narrow":-4.4, "too_wide":-7.0, "nonfinite":float("nan")}[problem]
+    m.laneLines[0].y = ys
+  elif problem == "road_edge":
+    m.roadEdges[0].y = [-4.9] * ModelConstants.IDX_N
+  elif problem in ("uncertain_edge","negative_std"):
+    m.roadEdgeStds = [1.3 if problem=="uncertain_edge" else -.1, .2]
+  elif problem == "short_y":
+    m.laneLines[1].y = [-1.8] * 5
+  else:
+    m.roadEdges[0].x = [0.] * ModelConstants.IDX_N
+  drive.signal()
+  assert all(drive.step() == log.Desire.none for _ in range(15))
+  assert not drive.helper.navigator_signal_blocked
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
+  assert drive.step() == log.Desire.laneChangeLeft
+
+
+def test_missing_geometry_restarts_clear_interval_and_ignores_opposite_side_warning():
+  drive = LaneChangeDrive()
+  drive.cs.rightBlindspot = True
+  drive.signal()
+  for _ in range(7):
+    drive.step()
+  drive.model.laneLineProbs = [.5, .9, .9, .9]
+  drive.step()
+  drive.model.laneLineProbs = [.9] * 4
+  for _ in range(10):
+    assert drive.step() == log.Desire.none
+  assert drive.step() == log.Desire.laneChangeLeft
+
+
+def test_timeout_does_not_issue_a_delayed_request():
+  drive = LaneChangeDrive()
+  drive.model.roadEdgeStds = [3., .2]
+  drive.signal()
+  for _ in range(205):
+    assert drive.step() == log.Desire.none
+  drive.model.roadEdgeStds = [.2, .2]
+  assert all(drive.step() == log.Desire.none for _ in range(15))
+  assert drive.helper.navigator_signal_blocked
+
+
+def test_toggle_off_default_stock_driver_nudge():
+  drive = LaneChangeDrive(enabled=False)
+  drive.signal()
+  assert all(drive.step() == log.Desire.none for _ in range(30))
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
+  drive.helper.update(drive.cs, True, .8)
+  assert drive.helper.lane_change_state == LaneChangeState.laneChangeStarting
+
+
+def test_complete_with_held_signal_never_readvertises_pre_lane_change():
+  drive = LaneChangeDrive()
+  drive.signal()
+  for _ in range(10):
+    drive.step()
+  assert drive.helper.lane_change_state == LaneChangeState.laneChangeStarting
+  for _ in range(15):
+    drive.step(prob=0.)
+    assert drive.helper.lane_change_state != LaneChangeState.preLaneChange
+
+
+@pytest.mark.parametrize("side_bsm", ["left","right"])
+def test_warning_prevents_even_explicit_nudge_until_signal_reset(side_bsm):
+  drive = LaneChangeDrive()
+  drive.signal(side_bsm)
+  setattr(drive.cs, side_bsm + "Blindspot", True)
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1. if side_bsm == "left" else -1.
+  assert drive.step() == log.Desire.none
+  setattr(drive.cs, side_bsm + "Blindspot", False)
+  assert all(drive.step() == log.Desire.none for _ in range(12))
+  assert drive.helper.navigator_signal_blocked
+
+
+def test_blocked_state_exposed_only_while_single_blinker():
+  drive = LaneChangeDrive()
+  drive.signal()
+  drive.cs.brakePressed = True
+  drive.step()
+  assert drive.helper.navigator_signal_blocked
+  drive.cs.rightBlinker = True
+  drive.step()
+  assert not drive.helper.navigator_signal_blocked
+  drive.cs.leftBlinker, drive.cs.rightBlinker = False, False
+  drive.step()
+  assert not drive.helper.navigator_signal_blocked
+
+
+@pytest.mark.parametrize("bad_speed", [float("nan"), float("inf")])
+def test_nonfinite_speed_cannot_request_steering(bad_speed):
+  drive = LaneChangeDrive()
+  drive.signal()
+  drive.cs.vEgo = bad_speed
+  assert all(drive.step() == log.Desire.none for _ in range(15))

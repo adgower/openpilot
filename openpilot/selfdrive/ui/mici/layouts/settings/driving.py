@@ -1,3 +1,4 @@
+from opendbc.car.ford.values import FordFlags
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -8,6 +9,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+NUDGELESS = "FordPrefNudgelessLaneChange"
 
 
 class DrivingLayoutMici(NavScroller):
@@ -20,15 +22,21 @@ class DrivingLayoutMici(NavScroller):
                                                                "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
                                                                "Use the steering wheel distance button on supported cars.")
     self._navigator_toggles = {}
-    for key, title, subtitle in (
-      ("FordPrefSteerAngleCurvature", "use pinion\nyaw sensor", "offroad only"),
-      ("FordPrefVisionCurveSpeed", "vision curve\nspeed", "OEM ACC • mph only"),
-      ("FordPrefLowSpeedGain", "navigator\nlow-speed trial", "requires pinion"),
+    for key, title, subtitle, description in (
+      ("FordPrefSteerAngleCurvature", "use pinion\nyaw sensor", "offroad only", ""),
+      ("FordPrefVisionCurveSpeed", "vision curve\nspeed", "OEM ACC • mph only", ""),
+      ("FordPrefLowSpeedGain", "navigator\nlow-speed trial", "requires pinion", ""),
+      (NUDGELESS, "nudgeless\nlane changes", "0.5 s signal delay",
+       "Check the adjacent lane before signaling.\n" +
+       "With steering assist active, a lane change can start after 0.5 seconds.\n" +
+       "If you see a blind-spot warning, cancel the signal. Check the lane and signal again.\n" +
+       "Changes apply next drive."),
     ):
-      item = BigToggle(title, subtitle, initial_state=ui_state.params.get_bool(key),
+      item = BigToggle(title, subtitle, description=description, initial_state=ui_state.params.get_bool(key),
                        toggle_callback=lambda state, param=key: self._on_navigator_toggle(state, param))
       item.set_enabled(lambda param=key: self._navigator_toggle_supported(param))
       self._navigator_toggles[key] = item
+    self._navigator_toggles[NUDGELESS].set_visible(lambda: self._navigator_vehicle_supports(NUDGELESS))
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -90,17 +98,20 @@ class DrivingLayoutMici(NavScroller):
       item.set_checked(ui_state.params.get_bool(key))
 
   @staticmethod
-  def _navigator_supported() -> bool:
+  def _navigator_vehicle_supports(key: str) -> bool:
     cp = ui_state.CP
-    return (not ui_state.started and cp is not None and cp.brand == "ford" and
-            cp.carFingerprint == "LINCOLN_NAVIGATOR_MK4" and bool(cp.flags & 1))
+    return (cp is not None and cp.brand == "ford" and cp.carFingerprint == "LINCOLN_NAVIGATOR_MK4"
+            and bool(cp.flags & FordFlags.CANFD)
+            and (key != NUDGELESS or (bool(cp.flags & FordFlags.HAS_BSM) and not cp.passive and not cp.dashcamOnly))
+            and (key != "FordPrefVisionCurveSpeed" or not cp.openpilotLongitudinalControl))
 
   def _navigator_toggle_supported(self, key):
-    return self._navigator_supported() and (key != "FordPrefVisionCurveSpeed" or not ui_state.CP.openpilotLongitudinalControl)
+    return not ui_state.started and (key != NUDGELESS or not ui_state.ignition) and self._navigator_vehicle_supports(key)
 
   def _on_navigator_toggle(self, state: bool, key: str):
     if not self._navigator_toggle_supported(key):
       self._navigator_toggles[key].set_checked(ui_state.params.get_bool(key))
       return
     ui_state.params.put_bool(key, state, block=True)
-    ui_state.params.put_bool("OnroadCycleRequested", True, block=True)
+    if key != NUDGELESS:
+      ui_state.params.put_bool("OnroadCycleRequested", True, block=True)

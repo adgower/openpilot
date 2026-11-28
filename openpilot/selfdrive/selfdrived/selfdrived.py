@@ -321,8 +321,12 @@ class SelfdriveD:
     # ******************************************************************************************
 
     # Handle lane change
-    if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
-      direction = self.sm['modelV2'].meta.laneChangeDirection
+    lane_meta = self.sm['modelV2'].meta
+    signal_again = lane_meta.navigatorLaneChangePrompt == 'signalAgain' and CS.leftBlinker != CS.rightBlinker
+    if lane_meta.laneChangeState == LaneChangeState.preLaneChange or signal_again:
+      direction = lane_meta.laneChangeDirection
+      if signal_again:
+        direction = LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
       if (CS.leftBlindspot and direction == LaneChangeDirection.left) or \
          (CS.rightBlindspot and direction == LaneChangeDirection.right):
         self.events.add(EventName.laneChangeBlocked)
