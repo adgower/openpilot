@@ -1,3 +1,7 @@
+### Navigator baseline, November 28
+
+The Comma reported openpilot `085274a95` with paired opendbc `8bbb6b23`. This build includes the Navigator camera heartbeat fix, Ford wheel-target steering, OEM ACC and Vision Curve Speed with the 1.20/0.97 steering tune. The local baseline now incorporates upstream master `783741475`. The proposed native Driving toggle for half-second turn-signal lane changes is in the [feature plan](NUDGELESS_LANE_CHANGES.md).
+
 [Current body-confirmed high-speed integration and validation](HIGH_SPEED_20261018.md).
 
 [Current atomic calibration / roll-mapping integration and validation](ROLL_MAPPING_20261017.md).
