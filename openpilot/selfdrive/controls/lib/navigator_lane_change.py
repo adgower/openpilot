@@ -36,6 +36,16 @@ def adjacent_lane_visible(model, left: bool) -> bool:
   return True
 
 
+def clear_blindspot_watermark(cs, left: bool, now_ns: int) -> int | None:
+  if left:
+    clear_ns, block_ns, occupied = cs.navigatorLeftBlindspotClearMonoTime, cs.navigatorLeftBlindspotBlockMonoTime, cs.leftBlindspot
+  else:
+    clear_ns, block_ns, occupied = cs.navigatorRightBlindspotClearMonoTime, cs.navigatorRightBlindspotBlockMonoTime, cs.rightBlindspot
+  if not occupied and 0 <= block_ns < clear_ns and 0 <= now_ns - clear_ns <= MAX_BLINDSPOT_AGE_NS:
+    return block_ns
+  return None
+
+
 class NavigatorLaneChange:
   def __init__(self):
     self.armed = False
@@ -44,6 +54,8 @@ class NavigatorLaneChange:
     self.clear_since_ns = 0
     self.left = False
     self.last_frame_ns = 0
+    self.left_block_before_signal: int | None = None
+    self.right_block_before_signal: int | None = None
 
   def consume(self):
     self.armed = False
@@ -60,6 +72,11 @@ class NavigatorLaneChange:
       self.consume()
       self.armed = active and valid and now_ns > 0
       self.signal_blocked = False
+      if self.armed:
+        # A warning and a clear can both arrive between our last OFF sample
+        # and our first ON sample. Anchor evidence before the signal edge.
+        self.left_block_before_signal = clear_blindspot_watermark(cs, True, now_ns)
+        self.right_block_before_signal = clear_blindspot_watermark(cs, False, now_ns)
       return False, False
     if not self.armed:
       return False, False
@@ -68,17 +85,10 @@ class NavigatorLaneChange:
     if not self.signal_start_ns and one_blinker:
       self.left = cs.leftBlinker
       self.signal_start_ns = now_ns
-    if self.left:
-      clear_ns, block_ns = cs.navigatorLeftBlindspotClearMonoTime, cs.navigatorLeftBlindspotBlockMonoTime
-      blindspot = cs.leftBlindspot
-    else:
-      clear_ns, block_ns = cs.navigatorRightBlindspotClearMonoTime, cs.navigatorRightBlindspotBlockMonoTime
-      blindspot = cs.rightBlindspot
-
-    fresh_clear = clear_ns > 0 and 0 <= now_ns - clear_ns <= MAX_BLINDSPOT_AGE_NS
-    no_warning = not blindspot and (block_ns == 0 or 0 < block_ns < min(clear_ns, self.signal_start_ns))
+    before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
+    no_warning = before_signal is not None and before_signal == clear_blindspot_watermark(cs, self.left, now_ns)
     opposing = cs.steeringPressed and (cs.steeringTorque < 0 if self.left else cs.steeringTorque > 0)
-    if not (one_blinker and self.left == cs.leftBlinker and active and above_speed and math.isfinite(cs.vEgo) and valid and fresh_clear and no_warning
+    if not (one_blinker and self.left == cs.leftBlinker and active and above_speed and math.isfinite(cs.vEgo) and valid and no_warning
             and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS) or cs.brakePressed or opposing:
       self.signal_blocked = self.signal_start_ns != 0
       self.consume()

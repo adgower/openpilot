@@ -228,6 +228,39 @@ def test_blocked_state_exposed_only_while_single_blinker():
   assert not drive.helper.navigator_signal_blocked
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("when", ["first_signal_interval", "still_blocked_at_last_off", "recovered_before_last_off"])
+def test_warning_at_first_signal_edge(side, when):
+  drive = LaneChangeDrive()
+  block_field = f"navigator{side.title()}BlindspotBlockMonoTime"
+  if when != "first_signal_interval":
+    setattr(drive.cs, block_field, drive.time)
+  if when == "still_blocked_at_last_off":
+    setattr(drive.cs, side + "Blindspot", True)
+  drive.step()  # last sampled signal-off state
+  setattr(drive.cs, side + "Blinker", True)
+  setattr(drive.cs, side + "Blindspot", False)
+  if when == "first_signal_interval":
+    # A brief warning then a healthy packet both arrived before the first
+    # model update seeing the signal. Ford's latest boolean is already clear.
+    setattr(drive.cs, block_field, drive.time + 20_000_000)
+  drive.step()
+  for _ in range(10):
+    desire = drive.step()
+  expected = log.Desire.laneChangeLeft if side == "left" else log.Desire.laneChangeRight
+  if when == "recovered_before_last_off":
+    assert desire == expected
+  else:
+    assert desire == log.Desire.none
+    assert drive.helper.navigator_signal_blocked
+    assert all(drive.step() == log.Desire.none for _ in range(12))
+    setattr(drive.cs, side + "Blinker", False)
+    drive.signal(side)
+    for _ in range(10):
+      desire = drive.step()
+    assert desire == expected
+
+
 @pytest.mark.parametrize("bad_speed", [float("nan"), float("inf")])
 def test_nonfinite_speed_cannot_request_steering(bad_speed):
   drive = LaneChangeDrive()
