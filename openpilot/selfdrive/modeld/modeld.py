@@ -36,7 +36,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LANE_CHANGE_SPEED_MIN
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -72,6 +72,16 @@ def navigator_lane_change_inputs_valid(sm, model_msg, now_ns: int) -> bool:
 
 def navigator_driver_attentive(dm) -> bool:
   return dm.activePolicy == "vision" and dm.visionPolicyState.faceDetected and not dm.visionPolicyState.isDistracted
+
+
+def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, now_ns: int):
+  if dh.navigator_auto_pending:
+    cs = sm["carState"]
+    if not (previous_model_msg is not None and previous_model_msg.modelV2.timestampEof < frame_eof_ns <= now_ns
+            and navigator_lane_change_inputs_valid(sm, previous_model_msg, now_ns) and navigator_driver_attentive(sm["driverMonitoringState"])
+            and dh.navigator.first_pulse_permitted(cs, sm["carControl"].latActive, cs.vEgo >= LANE_CHANGE_SPEED_MIN, now_ns)):
+      dh.cancel_automatic_maneuver()
+  return dh.desire
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -371,6 +381,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper(navigator_nudgeless=not demo and navigator_nudgeless_enabled(CP, params))
+  modelv2_send = None
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -406,7 +417,8 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    desire = DH.desire
+    desire = (navigator_desire_for_model(DH, sm, modelv2_send, meta_main.timestamp_eof, time.monotonic_ns())
+              if DH.navigator_auto_pending else DH.desire)
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -470,6 +482,7 @@ def main(demo=False):
     model_execution_time = mt2 - mt1
 
     if model_output is not None:
+      DH.navigator_auto_pending = False
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
@@ -506,6 +519,10 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+    else:
+      # A failed pass can leave the new model without the old rising-edge
+      # history. Require a fresh signal before issuing another automatic pulse.
+      DH.cancel_automatic_maneuver()
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

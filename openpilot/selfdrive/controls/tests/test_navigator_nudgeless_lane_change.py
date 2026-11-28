@@ -127,6 +127,18 @@ def test_held_signal_across_startup_or_engagement_is_not_an_intent():
   assert not drive.helper.navigator_signal_blocked
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_manual_nudge_keeps_existing_model_input_path(enabled):
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model
+  drive = LaneChangeDrive(enabled=enabled)
+  drive.signal()
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
+  drive.step()
+  assert not drive.helper.navigator_auto_pending
+  drive.helper.cancel_automatic_maneuver()
+  assert navigator_desire_for_model(drive.helper, None, None, 0, 0) == log.Desire.laneChangeLeft
+
+
 @pytest.mark.parametrize("problem", ["missing_lines","low_outer","low_inner","wrong_side","too_narrow","too_wide","road_edge","uncertain_edge",
                                     "short_y","nonfinite","negative_std","wrong_x"])
 def test_geometry_vetoes_automatic_start_and_allows_deliberate_nudge(problem):
@@ -267,3 +279,47 @@ def test_nonfinite_speed_cannot_request_steering(bad_speed):
   drive.signal()
   drive.cs.vEgo = bad_speed
   assert all(drive.step() == log.Desire.none for _ in range(15))
+
+
+@pytest.mark.parametrize("interruption", ["none", "warning", "pedal", "cancel", "opposite", "distracted", "no_face",
+                                         "camera_gap", "stale_eof", "repeated_frame"])
+def test_first_automatic_pulse_at_model_input(interruption):
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model
+  from openpilot.selfdrive.controls.tests.test_navigator_lane_change_inputs import Inputs
+  drive = LaneChangeDrive()
+  drive.signal()
+  for _ in range(10):
+    drive.step()
+  assert drive.helper.desire == log.Desire.laneChangeLeft
+  sm = Inputs()
+  current = drive.time + (155_000_000 if interruption == "camera_gap" else 50_000_000)
+  # These are the messages polled at the start of the next camera frame.
+  sm["carState"] = drive.cs
+  sm["carState"].gearShifter, sm["carState"].canValid = "drive", True
+  sm["carControl"] = SimpleNamespace(latActive=True)
+  sm.logMonoTime = dict.fromkeys(sm.logMonoTime, current)
+  prior = messaging.new_message("modelV2", valid=True)
+  prior.modelV2.timestampEof = drive.time - (245_000_000 if interruption == "stale_eof" else 35_000_000)
+  frame_eof = prior.modelV2.timestampEof if interruption == "repeated_frame" else current - 15_000_000
+  if interruption == "warning":
+    drive.cs.navigatorLeftBlindspotBlockMonoTime = drive.time + 5_000_000
+    drive.cs.navigatorLeftBlindspotClearMonoTime = current - 10_000_000
+  elif interruption == "pedal":
+    drive.cs.brakePressed = True
+  elif interruption == "opposite":
+    drive.cs.steeringPressed, drive.cs.steeringTorque = True, -1.
+  elif interruption == "cancel":
+    sm["carControl"].latActive = False
+  elif interruption == "distracted":
+    sm["driverMonitoringState"].visionPolicyState.isDistracted = True
+  elif interruption == "no_face":
+    sm["driverMonitoringState"].visionPolicyState.faceDetected = False
+  desire = navigator_desire_for_model(drive.helper, sm, prior, frame_eof, current)
+  if interruption == "none":
+    assert desire == log.Desire.laneChangeLeft
+    # Failed inference cannot repeat the pulse after switching models.
+    drive.helper.cancel_automatic_maneuver()
+  else:
+    assert desire == log.Desire.none
+  assert drive.helper.desire == log.Desire.none
+  assert all(drive.step() == log.Desire.none for _ in range(20))

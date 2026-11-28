@@ -18,9 +18,21 @@ class DesireHelper:
     self.desire = log.Desire.none
     self.navigator = None
     self.navigator_signal_blocked = False
+    self.navigator_auto_maneuver = False
+    self.navigator_auto_pending = False
     if navigator_nudgeless:
       from openpilot.selfdrive.controls.lib.navigator_lane_change import NavigatorLaneChange
       self.navigator = NavigatorLaneChange()
+
+  def cancel_automatic_maneuver(self):
+    if self.navigator_auto_maneuver:
+      self.navigator_auto_maneuver = self.navigator_auto_pending = False
+      self.navigator.signal_blocked = True
+      self.navigator.consume()
+      self.lane_change_state = LaneChangeState.off
+      self.lane_change_direction = LaneChangeDirection.none
+      self.lane_change_timer = 0.0
+      self.desire = log.Desire.none
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -68,6 +80,7 @@ class DesireHelper:
           self.lane_change_timer = 0.0
           if self.navigator is not None:
             self.navigator.consume()
+            self.navigator_auto_maneuver = self.navigator_auto_pending = timed_request and not torque_applied
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
@@ -82,6 +95,8 @@ class DesireHelper:
             self.lane_change_direction = LaneChangeDirection.none
 
     self.prev_one_blinker = one_blinker and lateral_active
+    if self.navigator_auto_maneuver and self.lane_change_state != LaneChangeState.laneChangeStarting:
+      self.navigator_auto_maneuver = self.navigator_auto_pending = False
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:

@@ -62,6 +62,15 @@ class NavigatorLaneChange:
     self.signal_start_ns = 0
     self.clear_since_ns = 0
 
+  def signal_permits_request(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
+    before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
+    opposing = cs.steeringPressed and (cs.steeringTorque < 0 if self.left else cs.steeringTorque > 0)
+    return (cs.leftBlinker != cs.rightBlinker and self.left == cs.leftBlinker and active and above_speed and math.isfinite(cs.vEgo)
+            and not cs.brakePressed and not opposing and before_signal is not None and before_signal == clear_blindspot_watermark(cs, self.left, now_ns))
+
+  def first_pulse_permitted(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
+    return 0 <= now_ns - self.last_frame_ns <= MAX_FRAME_GAP_NS and self.signal_permits_request(cs, active, above_speed, now_ns)
+
   def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive) -> tuple[bool, bool]:
     """Return whether the stock lane-change state may proceed and whether to request a timed start."""
     frame_gap = now_ns - self.last_frame_ns
@@ -85,11 +94,8 @@ class NavigatorLaneChange:
     if not self.signal_start_ns and one_blinker:
       self.left = cs.leftBlinker
       self.signal_start_ns = now_ns
-    before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
-    no_warning = before_signal is not None and before_signal == clear_blindspot_watermark(cs, self.left, now_ns)
-    opposing = cs.steeringPressed and (cs.steeringTorque < 0 if self.left else cs.steeringTorque > 0)
-    if not (one_blinker and self.left == cs.leftBlinker and active and above_speed and math.isfinite(cs.vEgo) and valid and no_warning
-            and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS) or cs.brakePressed or opposing:
+    if not (valid and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS
+            and self.signal_permits_request(cs, active, above_speed, now_ns)):
       self.signal_blocked = self.signal_start_ns != 0
       self.consume()
       return False, False
