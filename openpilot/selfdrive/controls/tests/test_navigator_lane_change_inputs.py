@@ -79,13 +79,18 @@ def test_camera_vehicle_and_driver_gates():
 
 
 @pytest.mark.parametrize("mici", [True, False])
-def test_serialized_lane_prompt(mici):
-  callback = pre_lane_change_alert("Right", mici)
-  for mode, text in [("stock", "Steer Right"), ("waiting", "Lane Change Pending"), ("signalAgain", "Cancel and Signal Again"),
-                     ("laneUnconfirmed", "Right Lane Unconfirmed"), ("attentionUnconfirmed", "Checking Driver Attention")]:
+@pytest.mark.parametrize("side", ["Left", "Right"])
+def test_serialized_lane_prompt(mici, side):
+  callback = pre_lane_change_alert(side, mici)
+  for mode, text in [("stock", f"Steer {side}"), ("waiting", "Lane Change Pending"), ("signalAgain", "Cancel and Signal Again"),
+                     ("laneUnconfirmed", f"{side} Lane Unconfirmed"), ("attentionUnconfirmed", "Checking Driver Attention")]:
     msg = camera()
     if mode != "stock":
       msg.modelV2.meta.navigatorLaneChangePrompt = mode
     with log.Event.from_bytes(msg.to_bytes()) as event:
       alert = callback(None, None, {"modelV2": event.modelV2}, False, 0, None)
       assert alert.alert_text_1.startswith(text)
+      if mode == "laneUnconfirmed":
+        assert alert.alert_text_2 == (f"If Clear, Nudge {side}" if mici else "")
+      elif mode == "attentionUnconfirmed":
+        assert alert.alert_text_2 == ("Look Ahead When Ready" if mici else "")

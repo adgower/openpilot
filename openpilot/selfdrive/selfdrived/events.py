@@ -238,8 +238,8 @@ def pre_lane_change_alert(side: str, mici: bool = False) -> AlertCallbackType:
   prompts = {
     'waiting': prompt("Lane Change Pending", check_side),
     'signalAgain': prompt("Cancel and Signal Again", "Check Adjacent Lane" if mici else ""),
-    'laneUnconfirmed': prompt(f"{side} Lane Unconfirmed", "Check Lane Markings" if mici else ""),
-    'attentionUnconfirmed': prompt("Checking Driver Attention", check_side),
+    'laneUnconfirmed': prompt(f"{side} Lane Unconfirmed", f"If Clear, Nudge {side}" if mici else ""),
+    'attentionUnconfirmed': prompt("Checking Driver Attention", "Look Ahead When Ready" if mici else ""),
   }
 
   def alert(CP, CS, sm, metric, soft_disable_time, personality):

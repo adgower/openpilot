@@ -82,7 +82,7 @@ def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, no
   if not pending and (dh.navigator is None or dh.lane_change_state != log.LaneChangeState.preLaneChange
                       or previous_model_msg is None or previous_model_msg.modelV2.timestampEof != dh.navigator.last_lane_image_ns
                       or not dh.navigator.continuous_evidence_at_input(sm.logMonoTime["driverMonitoringState"], sm["driverMonitoringState"].driverCameraFrameId,
-                                                                        frame_eof_ns, frame_id, now_ns)):
+                                                                        frame_eof_ns, frame_id, now_ns, driver_monitor_state=sm["driverMonitoringState"])):
     return dh.desire
   cs = sm["carState"]
   current = (previous_model_msg is not None and previous_model_msg.modelV2.timestampEof < frame_eof_ns <= now_ns
@@ -520,7 +520,7 @@ def main(demo=False):
         DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, now_ns=now_ns,
                   inputs_valid=navigator_lane_change_inputs_valid(sm, modelv2_send, now_ns), model_data=modelv2_send.modelV2,
                   driver_attentive=navigator_driver_attentive(sm["driverMonitoringState"]), driver_monitoring_ns=sm.logMonoTime["driverMonitoringState"],
-                  driver_frame_id=sm["driverMonitoringState"].driverCameraFrameId)
+                  driver_frame_id=sm["driverMonitoringState"].driverCameraFrameId, driver_monitor_state=sm["driverMonitoringState"])
         if DH.navigator_signal_blocked:
           modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'signalAgain'
         elif DH.lane_change_state == log.LaneChangeState.preLaneChange:

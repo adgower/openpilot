@@ -1,4 +1,5 @@
 import math
+from collections import deque
 
 from opendbc.car.ford.blindspot import MAX_BLINDSPOT_AGE_NS
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -9,6 +10,9 @@ MAX_FRAME_GAP_NS = 150_000_000
 # Model and driver-monitor observations arrive at 20 Hz. A missed observation
 # invalidates the evidence used to start on a new input before inference.
 MAX_OBSERVATION_GAP_NS = 75_000_000
+MIN_POSE_INTERVAL_NS = 100_000_000
+MAX_POSE_INTERVAL_NS = 750_000_000
+RETURN_ATTENTION_NS = 350_000_000
 PREPARE_TIMEOUT_NS = 10_000_000_000
 LANE_WIDTH_MIN = 2.75
 LANE_WIDTH_MAX = 4.75
@@ -49,6 +53,19 @@ def clear_blindspot_watermark(cs, left: bool, now_ns: int) -> int | None:
   return None
 
 
+def pose_observation(dm) -> bool | None:
+  """True for pose-only distraction, False for clear vision attention, None for unavailable or conflicting evidence."""
+  if dm is None or dm.activePolicy != "vision" or dm.alertLevel != "none" or dm.lockout or dm.alwaysOnLockout or dm.noResponseForceDecel:
+    return None
+  vision = dm.visionPolicyState
+  if not vision.faceDetected or not vision._has("distractedTypes"):
+    return None
+  flags = vision.distractedTypes
+  if flags.eye or flags.phone or flags.sleep or flags.pose != vision.isDistracted:
+    return None
+  return flags.pose
+
+
 class NavigatorLaneChange:
   def __init__(self):
     self.armed = False
@@ -61,8 +78,12 @@ class NavigatorLaneChange:
     self.last_lane_image_ns = 0
     self.last_lane_frame_id = 0
     self.attention_since_ns = 0
-    self.last_attention_ns = 0
+    self.last_monitor_ns = 0
     self.last_driver_frame_id = 0
+    self.pose_since_ns = self.pose_deadline_ns = self.pose_return_ns = 0
+    self.pose_recovery_blocked = False
+    # Keep a bounded source history. Read raw attention flags only if the signal starts during a pose interruption.
+    self.before_signal_monitor = deque(maxlen=20)
     self.left = False
     self.last_frame_ns = 0
     self.left_block_before_signal: int | None = None
@@ -76,7 +97,9 @@ class NavigatorLaneChange:
     self.first_lane_image_ns = 0
     self.last_lane_image_ns = 0
     self.last_lane_frame_id = self.last_driver_frame_id = 0
-    self.attention_since_ns = self.last_attention_ns = 0
+    self.attention_since_ns = self.last_monitor_ns = 0
+    self.pose_since_ns = self.pose_deadline_ns = self.pose_return_ns = 0
+    self.pose_recovery_blocked = False
 
   def signal_permits_request(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
@@ -87,17 +110,54 @@ class NavigatorLaneChange:
   def first_pulse_permitted(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     return 0 <= now_ns - self.last_frame_ns <= MAX_FRAME_GAP_NS and self.signal_permits_request(cs, active, above_speed, now_ns)
 
-  def continuous_evidence_at_input(self, monitor_ns: int, driver_frame_id: int, image_ns: int, frame_id: int, now_ns: int) -> bool:
+  def continuous_evidence_at_input(self, monitor_ns: int, driver_frame_id: int, image_ns: int, frame_id: int, now_ns: int, driver_monitor_state=None) -> bool:
     return (self.lane_visible_from_signal and self.last_frame_ns - self.signal_start_ns >= WAIT_NS
             and self.last_lane_image_ns - self.first_lane_image_ns >= WAIT_NS
             and frame_id == self.last_lane_frame_id + 1 and driver_frame_id == self.last_driver_frame_id + 1
             and 0 < image_ns - self.last_lane_image_ns <= MAX_OBSERVATION_GAP_NS
             and 0 <= now_ns - image_ns <= MAX_OBSERVATION_GAP_NS
             and now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS and self.attention_since_ns > 0
-            and 0 < monitor_ns - self.last_attention_ns <= MAX_OBSERVATION_GAP_NS
-            and monitor_ns - self.attention_since_ns >= WAIT_NS and 0 <= now_ns - monitor_ns <= MAX_OBSERVATION_GAP_NS)
+            and 0 < monitor_ns - self.last_monitor_ns <= MAX_OBSERVATION_GAP_NS and 0 <= now_ns - monitor_ns <= MAX_OBSERVATION_GAP_NS
+            and (monitor_ns - self.attention_since_ns >= WAIT_NS or
+                 (not self.pose_recovery_blocked and self.pose_return_ns > 0 and monitor_ns - self.pose_return_ns >= RETURN_ATTENTION_NS
+                  and pose_observation(driver_monitor_state) is False)))
 
-  def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive, driver_monitoring_ns=0, driver_frame_id=0) -> tuple[bool, bool]:
+  def preceding_clear_monitor_ns(self, monitor_ns: int, driver_frame_id: int) -> int:
+    newest_ns = monitor_ns
+    for stamp, frame_id, dm in reversed(self.before_signal_monitor):
+      if stamp == newest_ns and frame_id == driver_frame_id:
+        continue
+      if (frame_id + 1 != driver_frame_id or not 0 < newest_ns - stamp <= MAX_OBSERVATION_GAP_NS or monitor_ns - stamp > MAX_POSE_INTERVAL_NS):
+        break
+      pose = pose_observation(dm)
+      if pose is False:
+        return stamp
+      if pose is None:
+        break
+      newest_ns, driver_frame_id = stamp, frame_id
+    return 0
+
+  def observe_pose(self, driver_monitor_state, monitor_ns: int, driver_frame_id: int, first_signal: bool):
+    pose = pose_observation(driver_monitor_state)
+    if pose is None:
+      self.pose_recovery_blocked = True
+    elif pose:
+      if not self.pose_since_ns:
+        prior_clear = self.preceding_clear_monitor_ns(monitor_ns, driver_frame_id) if first_signal else self.last_monitor_ns
+        self.pose_since_ns = monitor_ns
+        self.pose_deadline_ns = prior_clear + MAX_POSE_INTERVAL_NS if prior_clear else 0
+        self.pose_return_ns = 0
+      if monitor_ns >= self.pose_deadline_ns:
+        self.pose_recovery_blocked = True
+    elif self.pose_since_ns:
+      if monitor_ns > self.pose_deadline_ns:
+        self.pose_recovery_blocked = True
+      elif self.last_monitor_ns - self.pose_since_ns >= MIN_POSE_INTERVAL_NS:
+        self.pose_return_ns = monitor_ns
+      self.pose_since_ns = 0
+
+  def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive,
+            driver_monitoring_ns=0, driver_frame_id=0, driver_monitor_state=None) -> tuple[bool, bool]:
     """Return whether the stock lane-change state may proceed and whether to request a timed start."""
     frame_gap = now_ns - self.last_frame_ns
     self.last_frame_ns = now_ns
@@ -107,6 +167,11 @@ class NavigatorLaneChange:
       self.consume()
       self.armed = active and valid and now_ns > 0
       self.signal_blocked = False
+      if (self.armed and driver_monitor_state is not None and driver_frame_id > 0 and driver_monitoring_ns > 0
+          and 0 <= now_ns - driver_monitoring_ns <= MAX_OBSERVATION_GAP_NS):
+        self.before_signal_monitor.append((driver_monitoring_ns, driver_frame_id, driver_monitor_state))
+      else:
+        self.before_signal_monitor.clear()
       if self.armed:
         # A warning and a clear can both arrive between our last OFF sample
         # and our first ON sample. Anchor evidence before the signal edge.
@@ -124,6 +189,7 @@ class NavigatorLaneChange:
     if not (valid and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS
             and self.signal_permits_request(cs, active, above_speed, now_ns)):
       self.signal_blocked = self.signal_start_ns != 0
+      self.before_signal_monitor.clear()
       self.consume()
       return False, False
 
@@ -140,16 +206,25 @@ class NavigatorLaneChange:
     self.last_lane_frame_id = frame_id
     # SubMaster can return the same monitor report twice or skip a report.
     # Only consecutive driver-camera frames can extend the early-start interval.
-    if self.lane_visible_from_signal and driver_attentive and driver_frame_id > 0 and 0 < driver_monitoring_ns <= now_ns:
-      repeated = driver_frame_id == self.last_driver_frame_id and driver_monitoring_ns == self.last_attention_ns
-      consecutive = driver_frame_id == self.last_driver_frame_id + 1 and 0 < driver_monitoring_ns - self.last_attention_ns <= MAX_OBSERVATION_GAP_NS
-      if not self.attention_since_ns or not (repeated or consecutive):
+    if self.lane_visible_from_signal and driver_frame_id > 0 and 0 < driver_monitoring_ns <= now_ns:
+      repeated = driver_frame_id == self.last_driver_frame_id and driver_monitoring_ns == self.last_monitor_ns
+      consecutive = driver_frame_id == self.last_driver_frame_id + 1 and 0 < driver_monitoring_ns - self.last_monitor_ns <= MAX_OBSERVATION_GAP_NS
+      if now_ns - driver_monitoring_ns > MAX_OBSERVATION_GAP_NS or not (first_signal or repeated or consecutive):
+        self.pose_recovery_blocked = True
+      if not self.pose_recovery_blocked and not repeated:
+        self.observe_pose(driver_monitor_state, driver_monitoring_ns, driver_frame_id, first_signal)
+      if not driver_attentive:
+        self.attention_since_ns = 0
+      elif not self.attention_since_ns or not (repeated or consecutive):
         self.attention_since_ns = driver_monitoring_ns
-      self.last_attention_ns = driver_monitoring_ns
+      self.last_monitor_ns = driver_monitoring_ns
       self.last_driver_frame_id = driver_frame_id
     else:
-      self.attention_since_ns = self.last_attention_ns = 0
+      self.pose_recovery_blocked = True
+      self.attention_since_ns = self.last_monitor_ns = 0
       self.last_driver_frame_id = 0
+    if first_signal:
+      self.before_signal_monitor.clear()
 
     if not driver_attentive:
       self.wait_prompt = "attentionUnconfirmed"

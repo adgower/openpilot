@@ -14,13 +14,21 @@ If a blind-spot warning appears while the signal is on, cancel the signal, check
 
 The camera check looks for both markings of the adjacent lane and sufficient distance to the road edge at roughly 5, 15 and 25 metres ahead. Uncertain markings reset the half-second timer. A same-direction steering nudge still uses the standard lane-change request when the vehicle and blind-spot checks permit it.
 
-## Local follow-up from the first enabled drive
+On the Comma 4, a bright right-hand line can mark the edge of your current lane. “Right Lane Unconfirmed” means the camera still needs evidence of one or both lane boundaries, the adjacent lane's width, or the road edge. A paved shoulder can have an equally bright line. “Checking Driver Attention” is a separate lane-change prompt. Finish your mirror and shoulder check normally. The automatic request waits for the driver monitor to confirm attention again.
 
-The installed version used “Waiting for Clear Lane” for several different conditions. The local change shows “Checking Driver Attention” when the monitor cannot confirm attention, “Left Lane Unconfirmed” or “Right Lane Unconfirmed” when the camera cannot establish the adjacent lane, and “Lane Change Pending” during the normal delay. A Ford blind-spot warning keeps its own alert.
+## Baseline follow-up from the first enabled drive
+
+The first enabled drive ran `ed33a391a` and used “Waiting for Clear Lane” for several different conditions. Baseline `b99a64fde` shows “Checking Driver Attention” when the monitor cannot confirm attention, “Left Lane Unconfirmed” or “Right Lane Unconfirmed” when the camera cannot establish the adjacent lane, and “Lane Change Pending” during the normal delay. A Ford blind-spot warning keeps its own alert.
 
 When a marked adjacent lane has been visible on every road-camera frame since signaling, the model can use a newly arrived driver-monitor report at its next input. The road camera and driver monitor must each have supplied at least half a second of evidence. Frame numbers distinguish consecutive observations from skipped updates. The input also checks the signal, driver intervention, engagement and current Ford clearance. When the lane marking first becomes clear later in the signal, the existing half-second wait starts from that observation.
 
-The enabled drive contained eleven signals above the speed threshold with lateral assistance active. The installed build delivered three automatic requests and two more starts followed a steering nudge. The local replay delivered four automatic requests. The extra request was a 61 mph right change where the driver monitor observed 500.043 ms of attention and the model callbacks counted 499.872 ms. A separate signal beside a painted gore ended before a request reached the model. Across five saved routes and two estimates of the model input time, disabling the feature reproduced the stock reference on all 107,206 frames. These are model-input results from recorded drives. On-road response to the local fix remains unverified.
+The enabled drive contained eleven signals above the speed threshold with lateral assistance active. The recording showed three automatic requests and two more starts following a steering nudge. Replaying `b99a64fde` delivered four automatic requests. The extra request was a 61 mph right change where the driver monitor observed 500.043 ms of attention and the model callbacks counted 499.872 ms. A separate signal beside a painted gore ended before a request reached the model. Across five saved routes and two estimates of the model input time, disabling the feature reproduced the stock reference on all 107,206 frames.
+
+## Mirror-check timing under evaluation
+
+The local prototype addresses the wait after a brief interruption that the monitor attributes solely to head pose. Pose includes head pitch and yaw, so a recording alone cannot identify a mirror check. The screen prompts distinguish attention (“Look Ahead When Ready”) from uncertain lane geometry (“If Clear, Nudge Right” or “If Clear, Nudge Left”).
+
+For an earlier automatic request, the prototype requires continuously confirmed adjacent-lane geometry for at least 0.5 seconds and current Ford blind-spot clearance. After the bounded pose interruption it requires at least 0.35 seconds of consecutive attentive camera reports, including a fresh report at the model input. Missing frames, a missing face, or eye, phone or sleep distraction disqualify this earlier request. A driver can take as long as needed to check the gap.
 
 ## Evidence and checks
 

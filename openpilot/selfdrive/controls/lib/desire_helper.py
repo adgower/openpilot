@@ -47,15 +47,16 @@ class DesireHelper:
       self.navigator_auto_maneuver = self.navigator_auto_pending = automatic
 
   def update(self, carstate, lateral_active, lane_change_prob, *, now_ns=0, inputs_valid=False, model_data=None, driver_attentive=False,
-             driver_monitoring_ns=0, driver_frame_id=0):
+             driver_monitoring_ns=0, driver_frame_id=0, driver_monitor_state=None):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
     can_wait, timed_request = True, False
     if self.navigator is not None:
       in_maneuver = self.lane_change_state == LaneChangeState.laneChangeStarting
-      can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver,
-                                                    now_ns, inputs_valid, model_data, driver_attentive, driver_monitoring_ns, driver_frame_id)
+      can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver, now_ns,
+                                                    inputs_valid, model_data, driver_attentive, driver_monitoring_ns, driver_frame_id,
+                                                    driver_monitor_state)
       self.navigator_signal_blocked = one_blinker and self.navigator.signal_blocked
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or not can_wait:

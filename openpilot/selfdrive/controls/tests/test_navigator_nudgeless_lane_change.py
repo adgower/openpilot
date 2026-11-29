@@ -24,7 +24,7 @@ class LaneChangeDrive:
     self.model.laneLineProbs = [.9] * 4
     self.model.roadEdgeStds = [.2, .2]
 
-  def step(self, *, advance=50_000_000, valid=True, active=True, refresh=True, prob=.8, attentive=True, dm_age=None, driver_frame_id=None):
+  def step(self, *, advance=50_000_000, valid=True, active=True, refresh=True, prob=.8, attentive=True, dm_age=None, driver_frame_id=None, dm=None):
     self.time += advance
     self.model.frameId += 1
     self.model.timestampEof = self.time - 60_000_000
@@ -33,7 +33,8 @@ class LaneChangeDrive:
       self.cs.navigatorRightBlindspotClearMonoTime = self.time
     timing = {} if dm_age is None else {"driver_monitoring_ns": self.time - dm_age,
                                         "driver_frame_id": self.model.frameId if driver_frame_id is None else driver_frame_id}
-    self.helper.update(self.cs, active, prob, now_ns=self.time, inputs_valid=valid, model_data=self.model, driver_attentive=attentive, **timing)
+    self.helper.update(self.cs, active, prob, now_ns=self.time, inputs_valid=valid, model_data=self.model, driver_attentive=attentive,
+                       driver_monitor_state=dm, **timing)
     return self.helper.desire
 
   def signal(self, side="left"):
@@ -214,6 +215,108 @@ def test_manual_nudge_keeps_existing_model_input_path(enabled):
   assert not drive.helper.navigator_auto_pending
   drive.helper.cancel_automatic_maneuver()
   assert navigator_desire_for_model(drive.helper, None, None, 0, 0) == log.Desire.laneChangeLeft
+
+
+@pytest.mark.parametrize("case", ["clear", "short_pose_before_signal", "long_pose_before_signal", "no_prior_clear", "gap_before_signal", "hard_before_signal",
+                                  "short_return", "short_pose", "long_pose", "no_pose", "earlier_eye", "earlier_phone", "earlier_sleep",
+                                  "earlier_unknown", "earlier_pose_disagreement", "long_then_short", "missing_dm_frame", "missing_road_frame", "lost_geometry",
+                                  "input_eye", "input_phone", "input_sleep", "input_pose", "input_alert", "input_no_face", "input_missing_flags",
+                                  "input_stale_dm", "input_duplicate_dm", "input_skip_dm", "input_skip_road", "blindspot", "manual"])
+def test_confirm_return_from_pose_only_distraction_at_model_input(case):
+  from openpilot.selfdrive.controls.tests.test_navigator_lane_change_inputs import Inputs
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model, navigator_driver_attentive
+
+  drive = LaneChangeDrive()
+  sm = Inputs()
+  dm = sm["driverMonitoringState"]
+  vision = dm.visionPolicyState
+  flags = vision.distractedTypes
+
+  def observe(advance=50_000_000):
+    dm.driverCameraFrameId = drive.model.frameId + 1
+    snapshot = dm.as_reader().as_builder()
+    assert drive.step(advance=advance, dm_age=40_000_000, dm=snapshot, attentive=navigator_driver_attentive(dm)) == log.Desire.none
+
+  if case == "no_prior_clear":
+    drive.step()
+  else:
+    observe()
+  if case.endswith("before_signal"):
+    vision.isDistracted = flags.pose = True
+    if case == "gap_before_signal":
+      drive.model.frameId += 1
+    for i in range(13 if case == "long_pose_before_signal" else 3):
+      flags.eye = case == "hard_before_signal" and i == 1
+      observe()
+    flags.eye = False
+  drive.cs.rightBlinker = True
+  if case == "short_pose":
+    # Keep more than half a second of geometry so only the undersized pose interval disqualifies the shortcut.
+    for _ in range(4):
+      observe()
+  if case.startswith("earlier_"):
+    problem = case.removeprefix("earlier_")
+    if problem == "unknown":
+      vision.isDistracted = True
+    elif problem == "pose_disagreement":
+      flags.pose = True
+    else:
+      setattr(flags, problem, True)
+    observe()
+    vision.isDistracted = flags.pose = flags.eye = flags.phone = flags.sleep = False
+  if case == "long_then_short":
+    vision.isDistracted = flags.pose = True
+    for _ in range(15):
+      observe()
+    vision.isDistracted = flags.pose = False
+    # Last pose was at 700 ms, but the first clear observation is outside the 750 ms maximum.
+    observe(advance=50_000_001)
+  vision.isDistracted = flags.pose = case != "no_pose"
+  for i in range({"short_pose": 2, "long_pose": 17}.get(case, 6)):
+    if i == 1 and case == "missing_road_frame":
+      drive.model.frameId += 1
+    if i == 1 and case == "missing_dm_frame":
+      assert drive.step(dm_age=40_000_000, driver_frame_id=0, dm=dm, attentive=False) == log.Desire.none
+    if i == 1 and case == "lost_geometry":
+      drive.model.laneLineProbs = [.9, .9, .9, .1]
+    if case == "no_pose":
+      # Without an observed pose-only interruption, the full attention interval applies.
+      vision.faceDetected = False
+    observe()
+    drive.model.laneLineProbs = [.9] * 4
+  vision.faceDetected = True
+  vision.isDistracted = flags.pose = False
+  for _ in range(7):
+    observe()
+
+  now = drive.time + 12_000_000
+  dm.driverCameraFrameId = drive.model.frameId + 1
+  if case in ("input_eye", "input_phone", "input_sleep", "input_pose"):
+    setattr(flags, case.removeprefix("input_"), True)
+  elif case == "input_alert":
+    dm.alertLevel = "one"
+  elif case == "input_no_face":
+    vision.faceDetected = False
+  elif case == "input_missing_flags":
+    dm = log.DriverMonitoringState.new_message(activePolicy="vision", driverCameraFrameId=drive.model.frameId + 1)
+    dm.visionPolicyState.faceDetected = True
+    sm["driverMonitoringState"] = dm
+  elif case == "input_duplicate_dm":
+    dm.driverCameraFrameId -= 1
+  elif case == "input_skip_dm":
+    dm.driverCameraFrameId += 1
+  drive.cs.gearShifter, drive.cs.canValid = "drive", True
+  drive.cs.rightBlindspot = case == "blindspot"
+  drive.cs.steeringPressed = case == "manual"
+  sm["carState"], sm["carControl"] = drive.cs, SimpleNamespace(latActive=True)
+  sm.logMonoTime = dict.fromkeys(sm.logMonoTime, now)
+  sm.logMonoTime["driverMonitoringState"] = drive.time + 10_000_000 - int(case == "short_return")
+  if case == "input_stale_dm":
+    sm.logMonoTime["driverMonitoringState"] -= 80_000_000
+  prior = messaging.new_message("modelV2", valid=True)
+  prior.modelV2.timestampEof = drive.model.timestampEof
+  desire = navigator_desire_for_model(drive.helper, sm, prior, now - 20_000_000, now, drive.model.frameId + 1 + int(case == "input_skip_road"))
+  assert desire == (log.Desire.laneChangeRight if case in ("clear", "short_pose_before_signal") else log.Desire.none)
 
 
 @pytest.mark.parametrize("problem", ["missing_lines","low_outer","low_inner","wrong_side","too_narrow","too_wide","road_edge","uncertain_edge",
