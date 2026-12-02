@@ -4,6 +4,10 @@
 
 **Settings → Driving → Nudgeless lane changes** is a single switch, off by default and editable while parked. With the switch off, the existing steering-nudge behavior applies. With it on, the driver checks the adjacent lane and signals. Active lateral assistance may request one lane change after the signal and destination-side checks have been continuously eligible for 0.5 seconds. The existing 20 mph lane-change minimum applies. The driver remains responsible for selecting a safe gap.
 
+A light tap of the turn-signal stalk works while Ford's blink cycle is active. On the Comma 4, “Right Signal Received” or “Left Signal Received” confirms that the tap reached the lane-change helper. “Checking Conditions” means the request is pending. If the camera cannot confirm the adjacent lane, “If Clear, Nudge Right” or “If Clear, Nudge Left” appears immediately. Check the gap yourself. If it is safe and you still intend to change lanes, a steering nudge toward that lane can confirm the same request while the signal is still blinking. Once the signal ends, the request expires.
+
+A brief driver-monitor interruption keeps the same heading. If attention remains unconfirmed for half a second of fresh model reports, the second line changes to “Look Ahead When Ready.” Blind-spot warnings and “Cancel and Signal Again” appear immediately.
+
 Use the normal model lane-change request and steering controller. Keep OEM ACC, Vision Curve Speed, Panda steering limits, driver monitoring, and the 1.20/0.97 tune. A brake press, disengagement, opposing steering input, hazards or a direction change cancels a pending automatic start. A held signal cannot start a second automatic change. Once the maneuver starts, the existing lane-change controller handles it and the driver retains steering control.
 
 ## Blind-spot and road-edge checks
@@ -14,7 +18,7 @@ If a blind-spot warning appears while the signal is on, cancel the signal, check
 
 The camera check looks for both markings of the adjacent lane and sufficient distance to the road edge at roughly 5, 15 and 25 metres ahead. Uncertain markings reset the half-second timer. A same-direction steering nudge still uses the standard lane-change request when the vehicle and blind-spot checks permit it.
 
-On the Comma 4, a bright right-hand line can mark the edge of your current lane. “Right Lane Unconfirmed” means the camera still needs evidence of one or both lane boundaries, the adjacent lane's width, or the road edge. A paved shoulder can have an equally bright line. “Checking Driver Attention” is a separate lane-change prompt. Finish your mirror and shoulder check normally. The automatic request waits for the driver monitor to confirm attention again.
+On the Comma 4, a bright right-hand line can mark the edge of your current lane. The nudge prompt means the camera still needs evidence of one or both adjacent lane boundaries, the lane's width, or its distance from the road edge. A paved shoulder can have an equally bright divider. Complete your mirror and shoulder check normally. The automatic request also waits for the driver monitor to confirm attention.
 
 ## Baseline follow-up from the first enabled drive
 

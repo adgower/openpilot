@@ -233,17 +233,36 @@ def pre_lane_change_alert(side: str, mici: bool = False) -> AlertCallbackType:
   size = AlertSize.mid if mici else AlertSize.small
   def prompt(first: str, second: str) -> Alert:
     return Alert(first, second, AlertStatus.normal, size, Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
+
   stock = prompt(f"Steer {side}", "Confirm Lane Change") if mici else prompt(f"Steer {side} to Start Lane Change Once Safe", "")
-  check_side = f"Check {side} Lane" if mici else ""
+  received = f"{side} Signal Received"
   prompts = {
-    'waiting': prompt("Lane Change Pending", check_side),
+    'waiting': prompt(received, "Checking Conditions") if mici else prompt("Lane Change Pending", ""),
     'signalAgain': prompt("Cancel and Signal Again", "Check Adjacent Lane" if mici else ""),
-    'laneUnconfirmed': prompt(f"{side} Lane Unconfirmed", f"If Clear, Nudge {side}" if mici else ""),
-    'attentionUnconfirmed': prompt("Checking Driver Attention", "Look Ahead When Ready" if mici else ""),
+    'laneUnconfirmed': prompt(received, f"If Clear, Nudge {side}") if mici else prompt(f"{side} Lane Unconfirmed", ""),
+    'attentionUnconfirmed': prompt(received, "Look Ahead When Ready") if mici else prompt("Checking Driver Attention", ""),
   }
+  previous_sm = None
+  last_control_frame = -1
+  first_eof = last_eof = 0
 
   def alert(CP, CS, sm, metric, soft_disable_time, personality):
-    return prompts.get(str(sm['modelV2'].meta.navigatorLaneChangePrompt), stock)
+    nonlocal previous_sm, last_control_frame, first_eof, last_eof
+    model = sm['modelV2']
+    reason = str(model.meta.navigatorLaneChangePrompt)
+    if mici and reason == 'attentionUnconfirmed':
+      # selfdrived can read a single 20 Hz model report on several 100 Hz control cycles.
+      # Restart after a different event, a skipped model observation, or a new SubMaster.
+      eof = model.timestampEof
+      if (sm is not previous_sm or not 0 <= sm.frame - last_control_frame <= 1
+          or not 0 <= eof - last_eof <= 75_000_000):
+        first_eof = eof
+      previous_sm, last_control_frame, last_eof = sm, sm.frame, eof
+      if not first_eof or eof - first_eof < 500_000_000:
+        return prompts['waiting']
+    else:
+      previous_sm = None
+    return prompts.get(reason, stock)
   return alert
 
 

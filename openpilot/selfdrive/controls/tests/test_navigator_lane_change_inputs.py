@@ -5,7 +5,8 @@ from opendbc.car.ford.values import FordFlags
 from opendbc.car.structs import car
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.modeld.modeld import navigator_driver_attentive, navigator_lane_change_inputs_valid, navigator_nudgeless_enabled
-from openpilot.selfdrive.selfdrived.events import pre_lane_change_alert
+from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+from openpilot.selfdrive.selfdrived.events import ET, EVENTS, EventName, Events, pre_lane_change_alert
 
 
 NOW = 4_500_000_000
@@ -82,15 +83,89 @@ def test_camera_vehicle_and_driver_gates():
 @pytest.mark.parametrize("side", ["Left", "Right"])
 def test_serialized_lane_prompt(mici, side):
   callback = pre_lane_change_alert(side, mici)
-  for mode, text in [("stock", f"Steer {side}"), ("waiting", "Lane Change Pending"), ("signalAgain", "Cancel and Signal Again"),
-                     ("laneUnconfirmed", f"{side} Lane Unconfirmed"), ("attentionUnconfirmed", "Checking Driver Attention")]:
+  sm = Inputs()
+  sm.frame = 0
+  expected = {
+    "stock": (f"Steer {side}", "Confirm Lane Change") if mici else (f"Steer {side} to Start Lane Change Once Safe", ""),
+    "waiting": (f"{side} Signal Received", "Checking Conditions") if mici else ("Lane Change Pending", ""),
+    "laneUnconfirmed": (f"{side} Signal Received", f"If Clear, Nudge {side}") if mici else (f"{side} Lane Unconfirmed", ""),
+    "attentionUnconfirmed": (f"{side} Signal Received", "Checking Conditions") if mici else ("Checking Driver Attention", ""),
+    "signalAgain": ("Cancel and Signal Again", "Check Adjacent Lane" if mici else ""),
+  }
+  for mode, text in expected.items():
     msg = camera()
-    if mode != "stock":
-      msg.modelV2.meta.navigatorLaneChangePrompt = mode
+    msg.modelV2.meta.navigatorLaneChangePrompt = mode
     with log.Event.from_bytes(msg.to_bytes()) as event:
-      alert = callback(None, None, {"modelV2": event.modelV2}, False, 0, None)
-      assert alert.alert_text_1.startswith(text)
-      if mode == "laneUnconfirmed":
-        assert alert.alert_text_2 == (f"If Clear, Nudge {side}" if mici else "")
-      elif mode == "attentionUnconfirmed":
-        assert alert.alert_text_2 == ("Look Ahead When Ready" if mici else "")
+      sm["modelV2"] = event.modelV2
+      alert = callback(None, None, sm, False, 0, None)
+      assert (alert.alert_text_1, alert.alert_text_2) == text
+      sm.frame += 1
+
+
+@pytest.mark.parametrize("side", ["Left", "Right"])
+def test_mici_lane_prompt_follows_persistent_model_frames(side):
+  from unittest.mock import patch
+
+  sm = Inputs()
+  sm["modelV2"] = camera().modelV2
+  sm.frame = 0
+  events = Events()
+  side_event = getattr(EventName, f"preLaneChange{side}")
+  callback = pre_lane_change_alert(side, mici=True)
+
+  def show(reason, advance_ns=50_000_000, ticks=1):
+    sm.frame += ticks
+    model = sm["modelV2"]
+    model.timestampEof += advance_ns
+    model.meta.navigatorLaneChangePrompt = reason
+    events.clear()
+    events.add(side_event)
+    alert, = events.create_alerts([ET.WARNING], [None, None, sm, False, 0, None])
+    assert alert.alert_type == f"preLaneChange{side}/warning"
+    return alert.alert_text_1, alert.alert_text_2
+
+  title = f"{side} Signal Received"
+  waiting = title, "Checking Conditions"
+  nudge = title, f"If Clear, Nudge {side}"
+  with patch.dict(EVENTS[side_event], {ET.WARNING: callback}):
+    for _ in range(12):
+      assert show("laneUnconfirmed") == nudge
+      assert show("attentionUnconfirmed") == waiting
+    for _ in range(20):  # Re-reading the same model at control rate cannot establish persistence.
+      assert show("attentionUnconfirmed", advance_ns=0) == waiting
+    for _ in range(9):
+      assert show("attentionUnconfirmed") == waiting
+    assert show("attentionUnconfirmed") == (title, "Look Ahead When Ready")
+    assert show("waiting") == waiting
+    # A momentary tap gets an actionable answer on its first uncertain frame.
+    assert show("laneUnconfirmed") == nudge
+    assert show("signalAgain") == ("Cancel and Signal Again", "Check Adjacent Lane")
+    assert show("attentionUnconfirmed") == waiting
+    for _ in range(10):
+      shown = show("attentionUnconfirmed")
+    assert shown == (title, "Look Ahead When Ready")
+    assert show("attentionUnconfirmed", ticks=2) == waiting
+    assert show("attentionUnconfirmed", advance_ns=300_000_000) == waiting
+    assert show("laneUnconfirmed") == nudge
+
+
+def test_mici_lane_prompt_yields_to_blindspot_and_urgent_alerts(monkeypatch):
+  sm, events, manager = Inputs(), Events(), AlertManager()
+  sm["modelV2"] = camera().modelV2
+  sm["modelV2"].meta.navigatorLaneChangePrompt = "laneUnconfirmed"
+  sm.frame = 0
+  pre = EventName.preLaneChangeRight
+  monkeypatch.setitem(EVENTS[pre], ET.WARNING, pre_lane_change_alert("Right", mici=True))
+
+  def cycle(*names):
+    sm.frame += 1
+    events.clear()
+    for name in names:
+      events.add(name)
+    manager.add_many(sm.frame, events.create_alerts([ET.PERMANENT, ET.WARNING], [None, None, sm, False, 0, None]))
+    manager.process_alerts(sm.frame, set())
+    return manager.current_alert.alert_type
+
+  assert cycle(pre) == "preLaneChangeRight/warning"
+  assert cycle(EventName.laneChangeBlocked) == "laneChangeBlocked/warning"
+  assert cycle(pre, EventName.fcw) == "fcw/permanent"
