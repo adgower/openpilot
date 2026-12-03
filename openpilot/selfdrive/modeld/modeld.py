@@ -79,19 +79,24 @@ def navigator_driver_attentive(dm) -> bool:
 
 def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, now_ns: int, frame_id: int = 0):
   pending = dh.navigator_auto_pending
-  if not pending and (dh.navigator is None or dh.lane_change_state != log.LaneChangeState.preLaneChange
-                      or previous_model_msg is None or previous_model_msg.modelV2.timestampEof != dh.navigator.last_lane_image_ns
-                      or not dh.navigator.continuous_evidence_at_input(sm.logMonoTime["driverMonitoringState"], sm["driverMonitoringState"].driverCameraFrameId,
-                                                                        frame_eof_ns, frame_id, now_ns, driver_monitor_state=sm["driverMonitoringState"])):
-    return dh.desire
+  if not pending:
+    if (dh.navigator is None or dh.lane_change_state != log.LaneChangeState.preLaneChange or previous_model_msg is None
+        or previous_model_msg.modelV2.timestampEof != dh.navigator.last_lane_image_ns):
+      return dh.desire
+    if dh.navigator.confirm_only:
+      if not dh.navigator.nudge_at_input(sm["carState"], frame_id, frame_eof_ns, now_ns):
+        return dh.desire
+    elif not dh.navigator.continuous_evidence_at_input(sm.logMonoTime["driverMonitoringState"], sm["driverMonitoringState"].driverCameraFrameId,
+                                                        frame_eof_ns, frame_id, now_ns, driver_monitor_state=sm["driverMonitoringState"]):
+      return dh.desire
   cs = sm["carState"]
   current = (previous_model_msg is not None and previous_model_msg.modelV2.timestampEof < frame_eof_ns <= now_ns
              and navigator_lane_change_inputs_valid(sm, previous_model_msg, now_ns) and navigator_driver_attentive(sm["driverMonitoringState"])
              and dh.navigator.first_pulse_permitted(cs, sm["carControl"].latActive, cs.vEgo >= LANE_CHANGE_SPEED_MIN, now_ns))
   if pending and not current:
-    dh.cancel_automatic_maneuver()
-  elif not pending and current and not cs.steeringPressed:
-    dh.start_lane_change(automatic=True)
+    dh.cancel_navigator_maneuver()
+  elif not pending and current and (dh.navigator.confirm_only or not cs.steeringPressed):
+    dh.start_lane_change(automatic=not dh.navigator.confirm_only)
   return dh.desire
 
 
@@ -535,8 +540,8 @@ def main(demo=False):
       pm.send('cameraOdometry', posenet_send)
     else:
       # A failed pass can leave the new model without the old rising-edge
-      # history. Require a fresh signal before issuing another automatic pulse.
-      DH.cancel_automatic_maneuver()
+      # history. A Navigator repeat or automatic pulse needs a fresh signal.
+      DH.cancel_navigator_maneuver()
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

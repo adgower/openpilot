@@ -6,6 +6,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 
 
 WAIT_NS = 500_000_000
+STEERING_RELEASE_NS = 100_000_000
 MAX_FRAME_GAP_NS = 150_000_000
 # Model and driver-monitor observations arrive at 20 Hz. A missed observation
 # invalidates the evidence used to start on a new input before inference.
@@ -69,6 +70,8 @@ def pose_observation(dm) -> bool | None:
 class NavigatorLaneChange:
   def __init__(self):
     self.armed = False
+    self.confirm_only = False
+    self.steering_released_since_ns = 0
     self.signal_blocked = False
     self.wait_prompt = "waiting"
     self.signal_start_ns = 0
@@ -91,6 +94,8 @@ class NavigatorLaneChange:
 
   def consume(self):
     self.armed = False
+    self.confirm_only = False
+    self.steering_released_since_ns = 0
     self.signal_start_ns = 0
     self.clear_since_ns = 0
     self.lane_visible_from_signal = False
@@ -109,6 +114,22 @@ class NavigatorLaneChange:
 
   def first_pulse_permitted(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     return 0 <= now_ns - self.last_frame_ns <= MAX_FRAME_GAP_NS and self.signal_permits_request(cs, active, above_speed, now_ns)
+
+  def observe_steering_release(self, cs, model, driver_attentive: bool, now_ns: int):
+    image_ns = model.timestampEof if model is not None else 0
+    frame_id = model.frameId if model is not None else 0
+    if cs.steeringPressed or not driver_attentive or frame_id <= 0 or image_ns <= 0 or not 0 <= now_ns - image_ns <= MAX_OBSERVATION_GAP_NS:
+      self.steering_released_since_ns = 0
+    elif (not self.steering_released_since_ns or frame_id != self.last_lane_frame_id + 1
+          or not 0 < image_ns - self.last_lane_image_ns <= MAX_OBSERVATION_GAP_NS):
+      self.steering_released_since_ns = image_ns
+    self.last_lane_frame_id, self.last_lane_image_ns = frame_id, image_ns
+
+  def nudge_at_input(self, cs, frame_id: int, image_ns: int, now_ns: int) -> bool:
+    return (self.steering_released_since_ns > 0 and self.last_lane_image_ns - self.steering_released_since_ns >= STEERING_RELEASE_NS
+            and frame_id == self.last_lane_frame_id + 1 and 0 < image_ns - self.last_lane_image_ns <= MAX_OBSERVATION_GAP_NS
+            and 0 <= now_ns - image_ns <= MAX_OBSERVATION_GAP_NS and now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS
+            and cs.steeringPressed and (cs.steeringTorque > 0 if self.left else cs.steeringTorque < 0))
 
   def continuous_evidence_at_input(self, monitor_ns: int, driver_frame_id: int, image_ns: int, frame_id: int, now_ns: int, driver_monitor_state=None) -> bool:
     return (self.lane_visible_from_signal and self.last_frame_ns - self.signal_start_ns >= WAIT_NS
@@ -161,8 +182,6 @@ class NavigatorLaneChange:
     """Return whether the stock lane-change state may proceed and whether to request a timed start."""
     frame_gap = now_ns - self.last_frame_ns
     self.last_frame_ns = now_ns
-    if in_maneuver:
-      return True, False
     if not cs.leftBlinker and not cs.rightBlinker:
       self.consume()
       self.armed = active and valid and now_ns > 0
@@ -177,21 +196,31 @@ class NavigatorLaneChange:
         # and our first ON sample. Anchor evidence before the signal edge.
         self.left_block_before_signal = clear_blindspot_watermark(cs, True, now_ns)
         self.right_block_before_signal = clear_blindspot_watermark(cs, False, now_ns)
-      return False, False
+      return in_maneuver, False
     if not self.armed:
-      return False, False
+      return in_maneuver, False
 
     one_blinker = cs.leftBlinker != cs.rightBlinker
     first_signal = not self.signal_start_ns and one_blinker
     if first_signal:
-      self.left = cs.leftBlinker
+      # A new same-side signal during a maneuver may be confirmed by the
+      # driver after completion. It can never schedule an automatic start.
+      self.confirm_only = in_maneuver
+      if not in_maneuver:
+        self.left = cs.leftBlinker
       self.signal_start_ns = now_ns
     if not (valid and 0 < frame_gap <= MAX_FRAME_GAP_NS and 0 <= now_ns - self.signal_start_ns < PREPARE_TIMEOUT_NS
             and self.signal_permits_request(cs, active, above_speed, now_ns)):
       self.signal_blocked = self.signal_start_ns != 0
       self.before_signal_monitor.clear()
       self.consume()
-      return False, False
+      return in_maneuver, False
+
+    if self.confirm_only:
+      self.wait_prompt = "stock" if driver_attentive else "attentionUnconfirmed"
+      if not in_maneuver:
+        self.observe_steering_release(cs, model, driver_attentive, now_ns)
+      return True, False
 
     track_lane = first_signal or self.lane_visible_from_signal
     visible = (driver_attentive or track_lane) and adjacent_lane_visible(model, self.left)

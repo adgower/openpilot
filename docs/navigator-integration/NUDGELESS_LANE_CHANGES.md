@@ -8,6 +8,8 @@ A light tap of the turn-signal stalk works while Ford's blink cycle is active. O
 
 A brief driver-monitor interruption keeps the same heading. If attention remains unconfirmed for half a second of fresh model reports, the second line changes to “Look Ahead When Ready.” Blind-spot warnings and “Cancel and Signal Again” appear immediately.
 
+If you tap the same signal again while a lane change is finishing, the Comma can show “Steer Right” or “Steer Left” once the first maneuver ends. While the second signal is still blinking, check the gap, ease off any previous steering pressure, then nudge toward the lane to confirm. Letting that signal expire ends the request.
+
 Use the normal model lane-change request and steering controller. Keep OEM ACC, Vision Curve Speed, Panda steering limits, driver monitoring, and the 1.20/0.97 tune. A brake press, disengagement, opposing steering input, hazards or a direction change cancels a pending automatic start. A held signal cannot start a second automatic change. Once the maneuver starts, the existing lane-change controller handles it and the driver retains steering control.
 
 ## Blind-spot and road-edge checks

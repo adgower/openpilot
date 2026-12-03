@@ -20,13 +20,14 @@ class DesireHelper:
     self.navigator_signal_blocked = False
     self.navigator_auto_maneuver = False
     self.navigator_auto_pending = False
+    self.navigator_repeat_maneuver = False
     if navigator_nudgeless:
       from openpilot.selfdrive.controls.lib.navigator_lane_change import NavigatorLaneChange
       self.navigator = NavigatorLaneChange()
 
-  def cancel_automatic_maneuver(self):
-    if self.navigator_auto_maneuver:
-      self.navigator_auto_maneuver = self.navigator_auto_pending = False
+  def cancel_navigator_maneuver(self):
+    if self.navigator_auto_maneuver or self.navigator_repeat_maneuver:
+      self.navigator_auto_maneuver = self.navigator_auto_pending = self.navigator_repeat_maneuver = False
       self.navigator.signal_blocked = True
       self.navigator.consume()
       self.lane_change_state = LaneChangeState.off
@@ -43,6 +44,7 @@ class DesireHelper:
     self.lane_change_timer = 0.0
     self.desire = log.Desire.laneChangeLeft if self.lane_change_direction == LaneChangeDirection.left else log.Desire.laneChangeRight
     if self.navigator is not None:
+      self.navigator_repeat_maneuver = self.navigator.confirm_only
       self.navigator.consume()
       self.navigator_auto_maneuver = self.navigator_auto_pending = automatic
 
@@ -57,7 +59,7 @@ class DesireHelper:
       can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver, now_ns,
                                                     inputs_valid, model_data, driver_attentive, driver_monitoring_ns, driver_frame_id,
                                                     driver_monitor_state)
-      self.navigator_signal_blocked = one_blinker and self.navigator.signal_blocked
+      self.navigator_signal_blocked = not in_maneuver and one_blinker and self.navigator.signal_blocked
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or not can_wait:
       self.lane_change_state = LaneChangeState.off
@@ -77,6 +79,7 @@ class DesireHelper:
         torque_applied = carstate.steeringPressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
+        manual_request = torque_applied and (self.navigator is None or (driver_attentive and not self.navigator.confirm_only))
 
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
@@ -85,7 +88,7 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif ((torque_applied and (self.navigator is None or driver_attentive)) or timed_request) and not blindspot_detected:
+        elif (manual_request or timed_request) and not blindspot_detected:
           self.start_lane_change(timed_request and not torque_applied)
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
@@ -93,7 +96,7 @@ class DesireHelper:
 
         if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker and self.navigator is None:
+          if one_blinker and (self.navigator is None or self.navigator.confirm_only):
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
           else:
@@ -101,8 +104,8 @@ class DesireHelper:
             self.lane_change_direction = LaneChangeDirection.none
 
     self.prev_one_blinker = one_blinker and lateral_active
-    if self.navigator_auto_maneuver and self.lane_change_state != LaneChangeState.laneChangeStarting:
-      self.navigator_auto_maneuver = self.navigator_auto_pending = False
+    if self.lane_change_state != LaneChangeState.laneChangeStarting:
+      self.navigator_auto_maneuver = self.navigator_auto_pending = self.navigator_repeat_maneuver = False
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:

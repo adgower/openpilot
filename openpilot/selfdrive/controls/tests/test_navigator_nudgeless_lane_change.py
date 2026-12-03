@@ -213,7 +213,7 @@ def test_manual_nudge_keeps_existing_model_input_path(enabled):
   drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
   drive.step()
   assert not drive.helper.navigator_auto_pending
-  drive.helper.cancel_automatic_maneuver()
+  drive.helper.cancel_navigator_maneuver()
   assert navigator_desire_for_model(drive.helper, None, None, 0, 0) == log.Desire.laneChangeLeft
 
 
@@ -498,8 +498,87 @@ def test_first_automatic_pulse_at_model_input(interruption):
   if interruption == "none":
     assert desire == log.Desire.laneChangeLeft
     # Failed inference cannot repeat the pulse after switching models.
-    drive.helper.cancel_automatic_maneuver()
+    drive.helper.cancel_navigator_maneuver()
   else:
     assert desire == log.Desire.none
   assert drive.helper.desire == log.Desire.none
   assert all(drive.step() == log.Desire.none for _ in range(20))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("case", ["short", "held", "expires_in_maneuver", "opposite_signal", "no_new_signal", "held_torque", "brief_release",
+                                  "signal_off", "opposing_torque", "blindspot_between_frames", "brake", "inactive", "stale_car", "stale_monitor",
+                                  "distracted", "delayed_image", "missed_image", "failed_inference", "fallback_after_delivery", "timeout"])
+def test_repeat_signal_needs_new_steering_confirmation_at_model_input(side, case):
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model
+  from openpilot.selfdrive.controls.tests.test_navigator_lane_change_inputs import Inputs
+
+  drive = LaneChangeDrive()
+  cs, dh = drive.cs, drive.helper
+  signal = side + "Blinker"
+  other_signal = "rightBlinker" if side == "left" else "leftBlinker"
+  effort = 1. if side == "left" else -1.
+  expected = log.Desire.laneChangeLeft if side == "left" else log.Desire.laneChangeRight
+  drive.signal(side)
+  for _ in range(10):
+    drive.step()
+  assert dh.desire == expected
+  if case != "no_new_signal":
+    setattr(cs, signal, False)
+  drive.step()
+  setattr(cs, other_signal if case == "opposite_signal" else signal, True)
+  cs.steeringPressed, cs.steeringTorque = True, -effort if case == "opposite_signal" else effort
+  for _ in range(12):
+    drive.step()
+  if case == "expires_in_maneuver":
+    setattr(cs, signal, False)
+  drive.step(prob=0.)
+  if case in ("no_new_signal", "opposite_signal", "expires_in_maneuver"):
+    assert dh.lane_change_state == LaneChangeState.off
+    return
+  assert dh.lane_change_state == LaneChangeState.preLaneChange
+  assert dh.navigator.wait_prompt == "stock"
+
+  for _ in range(4):
+    assert drive.step() == log.Desire.none  # Prior maneuver's sustained steering cannot confirm the second signal.
+  cs.steeringPressed = case == "held_torque"
+  samples = 1 if case == "brief_release" else 30 if case == "held" else 201 if case == "timeout" else 3
+  for _ in range(samples):
+    assert drive.step() == log.Desire.none
+  now = drive.time + 12_000_000
+  cs.steeringPressed = True
+  cs.steeringTorque = -effort if case == "opposing_torque" else effort
+  cs.canValid, cs.gearShifter = True, "drive"
+  cs.brakePressed = case == "brake"
+  if case == "signal_off":
+    setattr(cs, signal, False)
+  if case == "blindspot_between_frames":
+    setattr(cs, "navigator" + side.title() + "BlindspotBlockMonoTime", now - 2)
+    setattr(cs, "navigator" + side.title() + "BlindspotClearMonoTime", now - 1)
+  sm = Inputs()
+  sm["carState"], sm["carControl"] = cs, SimpleNamespace(latActive=case != "inactive")
+  sm["driverMonitoringState"].visionPolicyState.isDistracted = case == "distracted"
+  sm.logMonoTime = dict.fromkeys(sm.logMonoTime, now)
+  if case in ("stale_car", "stale_monitor"):
+    sm.logMonoTime["carState" if case == "stale_car" else "driverMonitoringState"] -= 300_000_000
+  previous = messaging.new_message("modelV2", valid=True)
+  previous.modelV2.timestampEof = drive.model.timestampEof
+  camera_ns = now - 20_000_000
+  frame = drive.model.frameId + 1 + int(case == "missed_image")
+  result = navigator_desire_for_model(dh, sm, previous, camera_ns, now + (100_000_000 if case == "delayed_image" else 0), frame)
+  assert result == (expected if case in ("short", "held", "failed_inference", "fallback_after_delivery") else log.Desire.none)
+  assert not dh.navigator_auto_maneuver
+  assert (dh.lane_change_state == LaneChangeState.laneChangeStarting) == (result == expected)
+  if case in ("failed_inference", "fallback_after_delivery"):
+    if case == "fallback_after_delivery":
+      dh.navigator_auto_pending = False
+      assert drive.step() == expected
+    dh.cancel_navigator_maneuver()  # same failure branch used when Chestnut switches to the small model
+    assert dh.desire == log.Desire.none
+    assert dh.lane_change_state == LaneChangeState.off
+    assert all(drive.step() == log.Desire.none for _ in range(15))
+    assert dh.navigator_signal_blocked
+  # A nudge rejected at delivery must not become a request when the next frame arrives.
+  if result == log.Desire.none:
+    for _ in range(5):
+      assert drive.step() == log.Desire.none
