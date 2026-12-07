@@ -337,10 +337,15 @@ class HardwareComma(HardwareBase):
       if powersave_enabled and n == '4':
         continue
       gov = 'ondemand' if powersave_enabled else 'performance'
-      sudo_write(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
+      policy = Path(f'/sys/devices/system/cpu/cpufreq/policy{n}')
+      sudo_write(gov, str(policy / 'scaling_governor'))
       if not powersave_enabled:
-        # cap max core freq to 1689 Mhz
-        sudo_write('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
+        max_freq = 1689600
+        # The boot power check can leave the minimum above the requested cap.
+        min_freq = policy / 'scaling_min_freq'
+        if int(min_freq.read_text()) > max_freq:
+          sudo_write((policy / 'cpuinfo_min_freq').read_text().strip(), str(min_freq))
+        sudo_write(str(max_freq), str(policy / 'scaling_max_freq'))
 
     # *** IRQ config ***
 
