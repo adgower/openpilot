@@ -1,3 +1,9 @@
+### Navigator baseline, December 7
+
+**Settings → Device → firmware report** on comma 4 shows the Ford steering module's strategy (F188), data file (F10A), calibration (F124) and your dongle ID after the car has been recognized. While parked on Wi-Fi, review the preview and tap **send to BluePilot** to contribute to their firmware coverage check. The submission includes the first 12 VIN characters, dongle ID, vehicle fingerprint, module part numbers, and software build. After it is accepted, BluePilot asks contributors to post their dongle ID in Discord’s **#tuning-database**. The report sends no drive recordings and does not apply a steering tune. [BluePilot’s reporting instructions](https://github.com/BluePilotDev/bluepilot/issues/362)
+
+The baseline includes openpilot master `56cead858`, uses OEM ACC and retains the 1.20/0.97 steering settings. It also records which adjacent-lane geometry checks interrupt a signaled lane change and reduces repeated small steering commands on qualifying highway straights. Replay showed fewer reversals in two 72 mph windows. The specific 84 mph oscillation and Friday’s three unconfirmed left taps remain open.
+
 ### Navigator baseline, November 28
 
 The Navigator baseline includes Ford wheel-target steering with the 1.20/0.97 tune, the camera heartbeat fix, OEM ACC and Vision Curve Speed. It incorporates upstream master `783741475`. **Settings → Driving → Nudgeless lane changes** adds optional half-second turn-signal lane changes with Ford blind-spot monitoring on the Comma 4. The switch defaults off. [Operating instructions and validation](NUDGELESS_LANE_CHANGES.md)

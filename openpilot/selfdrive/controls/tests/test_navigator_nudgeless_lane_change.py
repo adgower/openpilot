@@ -43,6 +43,40 @@ class LaneChangeDrive:
     self.step()
 
 
+def test_quick_log_retains_geometry_checks_between_samples_and_resets_for_next_signal():
+  drive = LaneChangeDrive()
+  nav = drive.helper.navigator
+
+  def snapshot():
+    msg = messaging.new_message("drivingModelData")
+    nav.write_geometry_report(msg.drivingModelData, drive.time)
+    with log.Event.from_bytes(msg.to_bytes()) as recorded:
+      meta = recorded.drivingModelData.meta
+      return meta.navigatorLaneGeometry.to_dict() if meta._has("navigatorLaneGeometry") else None
+
+  assert snapshot() is None
+  drive.signal()
+  drive.step()
+  drive.step()
+  drive.model.laneLineProbs = [.3, .9, .9, .9]
+  drive.step()
+  drive.model.laneLineProbs = [.9] * 4
+  drive.model.roadEdges[0].y = [-3.] * ModelConstants.IDX_N
+  drive.step()
+  drive.cs.leftBlinker = False
+  drive.step()
+  evidence = snapshot()
+  assert evidence['left'] and evidence['confirmed'] == 3 and evidence['longestClearMs'] == 100
+  assert evidence['outerLineUncertain'] == evidence['roadEdgeTooClose'] == 1
+  assert evidence['innerLineUncertain'] == 0
+  drive.step(advance=1_000_000_000)
+  assert snapshot() is None
+  drive.signal('right')
+  later = snapshot()
+  assert not later['left'] and later['signalStartMonoTime'] > evidence['signalStartMonoTime']
+  assert later['confirmed'] == 1 and later['outerLineUncertain'] == later['roadEdgeTooClose'] == later['longestClearMs'] == 0
+
+
 def test_mirror_glance_restarts_timer_and_preserves_blindspot_latch():
   drive = LaneChangeDrive()
   drive.signal()
@@ -319,9 +353,13 @@ def test_confirm_return_from_pose_only_distraction_at_model_input(case):
   assert desire == (log.Desire.laneChangeRight if case in ("clear", "short_pose_before_signal") else log.Desire.none)
 
 
-@pytest.mark.parametrize("problem", ["missing_lines","low_outer","low_inner","wrong_side","too_narrow","too_wide","road_edge","uncertain_edge",
-                                    "short_y","nonfinite","negative_std","wrong_x"])
-def test_geometry_vetoes_automatic_start_and_allows_deliberate_nudge(problem):
+@pytest.mark.parametrize(("problem", "reason"), [
+  ("missing_lines", "invalidGeometry"), ("low_outer", "outerLineUncertain"), ("low_inner", "innerLineUncertain"),
+  ("wrong_side", "tooNarrow"), ("too_narrow", "tooNarrow"), ("too_wide", "tooWide"),
+  ("road_edge", "roadEdgeTooClose"), ("uncertain_edge", "roadEdgeTooClose"),
+  ("short_y", "invalidGeometry"), ("nonfinite", "invalidGeometry"), ("negative_std", "invalidGeometry"), ("wrong_x", "invalidGeometry"),
+])
+def test_geometry_vetoes_automatic_start_and_allows_deliberate_nudge(problem, reason):
   drive = LaneChangeDrive()
   m = drive.model
   if problem == "missing_lines":
@@ -344,6 +382,7 @@ def test_geometry_vetoes_automatic_start_and_allows_deliberate_nudge(problem):
     m.roadEdges[0].x = [0.] * ModelConstants.IDX_N
   drive.signal()
   assert all(drive.step() == log.Desire.none for _ in range(15))
+  assert drive.helper.navigator.geometry_counts[reason] == 16
   assert not drive.helper.navigator_signal_blocked
   drive.cs.steeringPressed, drive.cs.steeringTorque = True, 1.
   assert drive.step() == log.Desire.laneChangeLeft

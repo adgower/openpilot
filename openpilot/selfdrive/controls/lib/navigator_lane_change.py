@@ -20,28 +20,40 @@ LANE_WIDTH_MAX = 4.75
 GEOMETRY_INDICES = tuple(min(range(len(ModelConstants.X_IDXS)), key=lambda i: abs(ModelConstants.X_IDXS[i] - x)) for x in (5., 15., 25.))
 
 
-def adjacent_lane_visible(model, left: bool) -> bool:
+def adjacent_lane_geometry(model, left: bool) -> str:
   if model is None or len(model.laneLines) != 4 or len(model.laneLineProbs) != 4 or len(model.roadEdges) != 2 or len(model.roadEdgeStds) != 2:
-    return False
+    return 'invalidGeometry'
   inner, outer, edge = (1, 0, 0) if left else (2, 3, 1)
-  if not all(.70 <= model.laneLineProbs[i] <= 1. for i in (inner, outer)):
-    return False
+  if not .70 <= model.laneLineProbs[inner] <= 1.:
+    return 'innerLineUncertain'
+  if not .70 <= model.laneLineProbs[outer] <= 1.:
+    return 'outerLineUncertain'
   edge_std = model.roadEdgeStds[edge]
   if not math.isfinite(edge_std) or edge_std < 0.:
-    return False
+    return 'invalidGeometry'
   lines = (model.laneLines[inner], model.laneLines[outer], model.roadEdges[edge])
   if any(len(line.y) != ModelConstants.IDX_N or len(line.x) != ModelConstants.IDX_N for line in lines):
-    return False
+    return 'invalidGeometry'
   direction = -1 if left else 1  # model coordinates are positive to the right
   for i in GEOMETRY_INDICES:
     if any(line.x[i] != ModelConstants.X_IDXS[i] for line in lines):
-      return False
+      return 'invalidGeometry'
     boundary, outside, road_edge = (line.y[i] for line in lines)
     width = direction * (outside - boundary)
     edge_clearance = direction * (road_edge - boundary) - 2. * edge_std
-    if not (LANE_WIDTH_MIN <= width <= LANE_WIDTH_MAX and math.isfinite(edge_clearance) and edge_clearance >= LANE_WIDTH_MIN):
-      return False
-  return True
+    if not (math.isfinite(width) and math.isfinite(edge_clearance)):
+      return 'invalidGeometry'
+    if width < LANE_WIDTH_MIN:
+      return 'tooNarrow'
+    if width > LANE_WIDTH_MAX:
+      return 'tooWide'
+    if edge_clearance < LANE_WIDTH_MIN:
+      return 'roadEdgeTooClose'
+  return 'confirmed'
+
+
+def adjacent_lane_visible(model, left: bool) -> bool:
+  return adjacent_lane_geometry(model, left) == 'confirmed'
 
 
 def clear_blindspot_watermark(cs, left: bool, now_ns: int) -> int | None:
@@ -75,6 +87,8 @@ class NavigatorLaneChange:
     self.signal_blocked = False
     self.wait_prompt = "waiting"
     self.signal_start_ns = 0
+    self.geometry_counts = {}
+    self.geometry_report_until_ns = 0
     self.clear_since_ns = 0
     self.lane_visible_from_signal = False
     self.first_lane_image_ns = 0
@@ -105,6 +119,10 @@ class NavigatorLaneChange:
     self.attention_since_ns = self.last_monitor_ns = 0
     self.pose_since_ns = self.pose_deadline_ns = self.pose_return_ns = 0
     self.pose_recovery_blocked = False
+
+  def write_geometry_report(self, driving_model_data, now_ns: int):
+    if self.geometry_counts and now_ns <= self.geometry_report_until_ns:
+      driving_model_data.meta.navigatorLaneGeometry = self.geometry_counts
 
   def signal_permits_request(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
@@ -223,7 +241,15 @@ class NavigatorLaneChange:
       return True, False
 
     track_lane = first_signal or self.lane_visible_from_signal
-    visible = (driver_attentive or track_lane) and adjacent_lane_visible(model, self.left)
+    visible = False
+    if driver_attentive or track_lane:
+      outcome = adjacent_lane_geometry(model, self.left)
+      visible = outcome == 'confirmed'
+      if self.geometry_counts.get('signalStartMonoTime') != self.signal_start_ns:
+        self.geometry_counts = {'signalStartMonoTime': self.signal_start_ns, 'left': self.left}
+      self.geometry_counts[outcome] = self.geometry_counts.get(outcome, 0) + 1
+      # Leave the final counts visible across the 2 Hz quick log's next sample.
+      self.geometry_report_until_ns = now_ns + 1_000_000_000
     image_ns = model.timestampEof if visible and track_lane else 0
     frame_id = model.frameId if image_ns else 0
     if first_signal:
@@ -266,4 +292,6 @@ class NavigatorLaneChange:
     self.wait_prompt = "waiting"
     if not self.clear_since_ns:
       self.clear_since_ns = now_ns
-    return True, now_ns - self.clear_since_ns >= WAIT_NS
+    clear_ns = now_ns - self.clear_since_ns
+    self.geometry_counts['longestClearMs'] = max(self.geometry_counts.get('longestClearMs', 0), clear_ns // 1_000_000)
+    return True, clear_ns >= WAIT_NS

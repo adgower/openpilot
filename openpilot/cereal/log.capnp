@@ -1040,6 +1040,22 @@ struct DrivingModelData {
   struct MetaData {
     laneChangeState @0 :LaneChangeState;
     laneChangeDirection @1 :LaneChangeDirection;
+    navigatorLaneGeometry @2 :NavigatorLaneGeometry;
+  }
+
+  # Cumulative frame counts for one signal, available even in decimated driving logs.
+  # Each evaluated model frame contributes to the first failing check or to confirmed.
+  struct NavigatorLaneGeometry {
+    signalStartMonoTime @0 :UInt64;
+    left @1 :Bool;
+    confirmed @2 :UInt16;
+    innerLineUncertain @3 :UInt16;
+    outerLineUncertain @4 :UInt16;
+    tooNarrow @5 :UInt16;
+    tooWide @6 :UInt16;
+    roadEdgeTooClose @7 :UInt16;
+    invalidGeometry @8 :UInt16;
+    longestClearMs @9 :UInt16;  # Longest continuous interval toward the timed start.
   }
 }
 

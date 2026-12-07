@@ -526,6 +526,7 @@ def main(demo=False):
                   inputs_valid=navigator_lane_change_inputs_valid(sm, modelv2_send, now_ns), model_data=modelv2_send.modelV2,
                   driver_attentive=navigator_driver_attentive(sm["driverMonitoringState"]), driver_monitoring_ns=sm.logMonoTime["driverMonitoringState"],
                   driver_frame_id=sm["driverMonitoringState"].driverCameraFrameId, driver_monitor_state=sm["driverMonitoringState"])
+        DH.navigator.write_geometry_report(drivingdata_send.drivingModelData, now_ns)
         if DH.navigator_signal_blocked:
           modelv2_send.modelV2.meta.navigatorLaneChangePrompt = 'signalAgain'
         elif DH.lane_change_state == log.LaneChangeState.preLaneChange:
