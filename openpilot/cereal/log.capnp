@@ -2206,11 +2206,13 @@ struct DriverMonitoringStateDEPRECATED @0xb83cda094a1da284 {
 }
 
 struct DriverMonitoringState {
-  driverCameraFrameId @16 :UInt32;
+  driverCameraFrameId @18 :UInt32;  # retains the UInt32 wire offset used by earlier Navigator logs
   lockout @0 :Bool;
   lockoutCount @15 :Int8;
   lockoutMinutesRemaining @11 :Int8;
+  lockoutUntilRestart @16 :Bool;
   alert3Count @12 :Int8;
+  sleepAlert1Count @17 :Int8;
   noResponseCount @13 :Int8;
   noResponseForceDecel @14 :Bool;
 
