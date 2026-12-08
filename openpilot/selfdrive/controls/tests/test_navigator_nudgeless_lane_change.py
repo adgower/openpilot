@@ -621,3 +621,66 @@ def test_repeat_signal_needs_new_steering_confirmation_at_model_input(side, case
   if result == log.Desire.none:
     for _ in range(5):
       assert drive.step() == log.Desire.none
+
+
+@pytest.mark.parametrize("side,torque", [("left", 1.), ("right", -1.)])
+def test_held_through_engagement_cannot_become_a_timed_start(side, torque):
+  drive = LaneChangeDrive()
+  drive.cs.steeringPressed, drive.cs.steeringTorque = True, torque
+  drive.step(active=False)
+  drive.step(active=True)
+  setattr(drive.cs, side + "Blinker", True)
+  for _ in range(14):
+    assert drive.step() == log.Desire.none
+  setattr(drive.cs, side + "Blinker", False)
+  drive.cs.steeringPressed = False
+  drive.step()
+  setattr(drive.cs, side + "Blinker", True)
+  assert drive.step() == log.Desire.none
+  drive.cs.steeringPressed = True
+  assert drive.step() == getattr(log.Desire, "laneChange" + side.title())
+  assert not drive.helper.navigator_auto_maneuver
+
+
+@pytest.mark.parametrize("interruption", ["single", "repeat", "two_distances", "low_confidence", "road_edge", "too_narrow",
+                                          "second_gap", "stale_return", "frame_skipped", "distraction", "blindspot", "brake"])
+def test_single_width_dip_does_not_count_as_clear_time(interruption):
+  from openpilot.selfdrive.controls.lib.navigator_lane_change import GEOMETRY_INDICES
+
+  drive = LaneChangeDrive()
+  drive.signal()
+  for _ in range(6):
+    assert drive.step() == log.Desire.none
+  outer = drive.model.laneLines[0]
+  ys = list(outer.y)
+  ys[GEOMETRY_INDICES[0]] = -1.8 - (2.70 if interruption == "too_narrow" else 2.74)
+  if interruption == "two_distances":
+    ys[GEOMETRY_INDICES[1]] = ys[GEOMETRY_INDICES[0]]
+  outer.y = ys
+  if interruption == "low_confidence":
+    drive.model.laneLineProbs = [.84, .9, .9, .9]
+  if interruption == "road_edge":
+    drive.model.roadEdges[0].y = [-4.] * ModelConstants.IDX_N
+  drive.cs.leftBlindspot = interruption == "blindspot"
+  drive.cs.brakePressed = interruption == "brake"
+  assert drive.step(attentive=interruption != "distraction") == log.Desire.none
+  if interruption == "repeat":
+    assert drive.step() == log.Desire.none
+  outer.y = [-5.4] * ModelConstants.IDX_N
+  drive.model.laneLineProbs = [.9] * 4
+  drive.model.roadEdges[0].y = [-7.] * ModelConstants.IDX_N
+  drive.cs.leftBlindspot = drive.cs.brakePressed = False
+  if interruption == "frame_skipped":
+    drive.model.frameId += 1
+  for i in range(11):
+    if interruption == "second_gap" and i == 2:
+      outer.y = ys
+    else:
+      outer.y = [-5.4] * ModelConstants.IDX_N
+    desire = drive.step(advance=90_000_000 if interruption == "stale_return" and i == 0 else 50_000_000)
+    if desire != log.Desire.none:
+      assert desire == log.Desire.laneChangeLeft
+      assert i == (4 if interruption == "single" else 10)
+      break
+  else:
+    assert interruption in ("second_gap", "blindspot", "brake")

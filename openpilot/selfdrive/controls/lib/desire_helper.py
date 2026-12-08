@@ -86,6 +86,7 @@ class DesireHelper:
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
         manual_request = torque_applied and (self.navigator is None or (driver_attentive and not self.navigator.confirm_only))
+        automatic_request = timed_request and not carstate.steeringPressed
 
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
@@ -94,8 +95,8 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif (manual_request or timed_request) and not blindspot_detected:
-          self.start_lane_change(timed_request and not torque_applied)
+        elif (manual_request or automatic_request) and not blindspot_detected:
+          self.start_lane_change(automatic_request)
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL

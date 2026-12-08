@@ -17,10 +17,12 @@ RETURN_ATTENTION_NS = 350_000_000
 PREPARE_TIMEOUT_NS = 10_000_000_000
 LANE_WIDTH_MIN = 2.75
 LANE_WIDTH_MAX = 4.75
+WIDTH_DIP_M = .025
+WIDTH_DIP_CLEAR_NS = 200_000_000
 GEOMETRY_INDICES = tuple(min(range(len(ModelConstants.X_IDXS)), key=lambda i: abs(ModelConstants.X_IDXS[i] - x)) for x in (5., 15., 25.))
 
 
-def adjacent_lane_geometry(model, left: bool) -> str:
+def adjacent_lane_geometry(model, left: bool, *, classify_width_dip: bool = False) -> str:
   if model is None or len(model.laneLines) != 4 or len(model.laneLineProbs) != 4 or len(model.roadEdges) != 2 or len(model.roadEdgeStds) != 2:
     return 'invalidGeometry'
   inner, outer, edge = (1, 0, 0) if left else (2, 3, 1)
@@ -35,6 +37,7 @@ def adjacent_lane_geometry(model, left: bool) -> str:
   if any(len(line.y) != ModelConstants.IDX_N or len(line.x) != ModelConstants.IDX_N for line in lines):
     return 'invalidGeometry'
   direction = -1 if left else 1  # model coordinates are positive to the right
+  width_dip = False
   for i in GEOMETRY_INDICES:
     if any(line.x[i] != ModelConstants.X_IDXS[i] for line in lines):
       return 'invalidGeometry'
@@ -44,12 +47,14 @@ def adjacent_lane_geometry(model, left: bool) -> str:
     if not (math.isfinite(width) and math.isfinite(edge_clearance)):
       return 'invalidGeometry'
     if width < LANE_WIDTH_MIN:
-      return 'tooNarrow'
+      if not classify_width_dip or width_dip or width < LANE_WIDTH_MIN - WIDTH_DIP_M or min(model.laneLineProbs[inner], model.laneLineProbs[outer]) < .85:
+        return 'tooNarrow'
+      width_dip = True
     if width > LANE_WIDTH_MAX:
       return 'tooWide'
     if edge_clearance < LANE_WIDTH_MIN:
       return 'roadEdgeTooClose'
-  return 'confirmed'
+  return 'singleWidthDip' if width_dip else 'confirmed'
 
 
 def adjacent_lane_visible(model, left: bool) -> bool:
@@ -90,6 +95,8 @@ class NavigatorLaneChange:
     self.geometry_counts = {}
     self.geometry_report_until_ns = 0
     self.clear_since_ns = 0
+    self.width_credit_ns = self.strict_geometry_since_ns = 0
+    self.geometry_frame_id = self.geometry_image_ns = 0
     self.lane_visible_from_signal = False
     self.first_lane_image_ns = 0
     self.last_lane_image_ns = 0
@@ -112,6 +119,8 @@ class NavigatorLaneChange:
     self.steering_released_since_ns = 0
     self.signal_start_ns = 0
     self.clear_since_ns = 0
+    self.width_credit_ns = self.strict_geometry_since_ns = 0
+    self.geometry_frame_id = self.geometry_image_ns = 0
     self.lane_visible_from_signal = False
     self.first_lane_image_ns = 0
     self.last_lane_image_ns = 0
@@ -123,6 +132,32 @@ class NavigatorLaneChange:
   def write_geometry_report(self, driving_model_data, now_ns: int):
     if self.geometry_counts and now_ns <= self.geometry_report_until_ns:
       driving_model_data.meta.navigatorLaneGeometry = self.geometry_counts
+
+  def check_width_dip(self, model, outcome, now_ns, frame_gap):
+    """Keep strictly confirmed camera time on either side of a single marginal width measurement."""
+    previous_image_ns = self.geometry_image_ns
+    image_ns = model.timestampEof if model is not None else 0
+    frame_id = model.frameId if model is not None else 0
+    fresh = frame_id > 0 and image_ns > 0 and 0 <= now_ns - image_ns <= MAX_OBSERVATION_GAP_NS
+    consecutive = (fresh and frame_id == self.geometry_frame_id + 1 and 0 < image_ns - previous_image_ns <= MAX_OBSERVATION_GAP_NS
+                   and 0 < frame_gap <= MAX_OBSERVATION_GAP_NS)
+    self.geometry_frame_id, self.geometry_image_ns = frame_id, image_ns
+    if not consecutive:
+      self.width_credit_ns = self.strict_geometry_since_ns = 0
+    if outcome == 'confirmed' and fresh:
+      if not self.strict_geometry_since_ns:
+        self.strict_geometry_since_ns = image_ns
+      clear_ns = image_ns - self.strict_geometry_since_ns
+      return self.width_credit_ns > 0 and clear_ns >= WIDTH_DIP_CLEAR_NS and self.width_credit_ns + clear_ns >= WAIT_NS
+
+    clear_ns = previous_image_ns - self.strict_geometry_since_ns if self.strict_geometry_since_ns else 0
+    self.strict_geometry_since_ns = 0
+    if (outcome == 'tooNarrow' and clear_ns >= WIDTH_DIP_CLEAR_NS and not self.width_credit_ns
+        and adjacent_lane_geometry(model, self.left, classify_width_dip=True) == 'singleWidthDip'):
+      self.width_credit_ns = clear_ns
+    else:
+      self.width_credit_ns = 0
+    return False
 
   def signal_permits_request(self, cs, active: bool, above_speed: bool, now_ns: int) -> bool:
     before_signal = self.left_block_before_signal if self.left else self.right_block_before_signal
@@ -241,15 +276,16 @@ class NavigatorLaneChange:
       return True, False
 
     track_lane = first_signal or self.lane_visible_from_signal
-    visible = False
+    outcome = None
     if driver_attentive or track_lane:
       outcome = adjacent_lane_geometry(model, self.left)
-      visible = outcome == 'confirmed'
       if self.geometry_counts.get('signalStartMonoTime') != self.signal_start_ns:
         self.geometry_counts = {'signalStartMonoTime': self.signal_start_ns, 'left': self.left}
       self.geometry_counts[outcome] = self.geometry_counts.get(outcome, 0) + 1
       # Leave the final counts visible across the 2 Hz quick log's next sample.
       self.geometry_report_until_ns = now_ns + 1_000_000_000
+    visible = outcome == 'confirmed'
+    width_recovered = self.check_width_dip(model, outcome if driver_attentive else None, now_ns, frame_gap)
     image_ns = model.timestampEof if visible and track_lane else 0
     frame_id = model.frameId if image_ns else 0
     if first_signal:
@@ -286,7 +322,7 @@ class NavigatorLaneChange:
       self.clear_since_ns = 0
       return True, False
     if not visible:
-      self.wait_prompt = "laneUnconfirmed"
+      self.wait_prompt = "waiting" if self.width_credit_ns else "laneUnconfirmed"
       self.clear_since_ns = 0
       return True, False
     self.wait_prompt = "waiting"
@@ -294,4 +330,4 @@ class NavigatorLaneChange:
       self.clear_since_ns = now_ns
     clear_ns = now_ns - self.clear_since_ns
     self.geometry_counts['longestClearMs'] = max(self.geometry_counts.get('longestClearMs', 0), clear_ns // 1_000_000)
-    return True, clear_ns >= WAIT_NS
+    return True, clear_ns >= WAIT_NS or width_recovered
