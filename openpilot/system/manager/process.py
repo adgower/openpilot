@@ -111,10 +111,14 @@ class ManagerProcess(ABC):
       return
 
     cloudlog.info(f"sending signal {sig} to {self.name}")
-    if os.getpgid(self.proc.pid) == self.proc.pid:
-      os.killpg(self.proc.pid, sig)
-    else:
-      os.kill(self.proc.pid, sig)
+    try:
+      if os.getpgid(self.proc.pid) == self.proc.pid:
+        os.killpg(self.proc.pid, sig)
+      else:
+        os.kill(self.proc.pid, sig)
+    except ProcessLookupError:
+      # The process can exit between checking its exit code and sending the signal.
+      pass
 
   def get_process_state_msg(self):
     state = log.ManagerState.ProcessState.new_message()
