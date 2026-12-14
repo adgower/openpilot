@@ -60,7 +60,7 @@ class DesireHelper:
       in_maneuver = self.lane_change_state == LaneChangeState.laneChangeStarting
       can_wait, timed_request = self.navigator.check(carstate, lateral_active, v_ego >= LANE_CHANGE_SPEED_MIN, in_maneuver, now_ns,
                                                     inputs_valid, model_data, driver_attentive, driver_monitoring_ns, driver_frame_id,
-                                                    driver_monitor_state)
+                                                    driver_monitor_state, steering_was_pressed=self.prev_steering_pressed)
       self.navigator_signal_blocked = not in_maneuver and one_blinker and self.navigator.signal_blocked
 
     # only count steering presses that start after engaging

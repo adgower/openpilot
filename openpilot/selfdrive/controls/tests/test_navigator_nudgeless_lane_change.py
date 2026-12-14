@@ -684,3 +684,45 @@ def test_single_width_dip_does_not_count_as_clear_time(interruption):
       break
   else:
     assert interruption in ("second_gap", "blindspot", "brake")
+
+
+@pytest.mark.parametrize("side,effort", [("left", 1.), ("right", -1.)])
+def test_steering_held_before_unattended_signal_needs_new_confirmation(side, effort):
+  from openpilot.selfdrive.modeld.modeld import navigator_desire_for_model
+  from openpilot.selfdrive.controls.tests.test_navigator_lane_change_inputs import Inputs
+
+  drive = LaneChangeDrive()
+  cs, dh = drive.cs, drive.helper
+  cs.steeringPressed, cs.steeringTorque = True, effort
+  drive.step()
+  setattr(cs, side + "Blinker", True)
+  for _ in range(34):
+    assert drive.step(attentive=False) == log.Desire.none
+  for _ in range(12):
+    assert drive.step() == log.Desire.none  # Looking forward again is not a fresh nudge.
+  cs.steeringPressed = False
+  for _ in range(12):
+    assert drive.step() == log.Desire.none  # Releasing the wheel cannot queue an automatic start.
+
+  sm = Inputs()
+  cs.steeringPressed, cs.canValid, cs.gearShifter = True, True, "drive"
+  sm["carState"], sm["carControl"] = cs, SimpleNamespace(latActive=True)
+  now = drive.time + 12_000_000
+  sm.logMonoTime = dict.fromkeys(sm.logMonoTime, now)
+  prior = messaging.new_message("modelV2", valid=True)
+  prior.modelV2.timestampEof = drive.model.timestampEof
+  result = navigator_desire_for_model(dh, sm, prior, now - 22_000_000, now, drive.model.frameId + 1)
+  assert result == getattr(log.Desire, "laneChange" + side.title())
+  assert not dh.navigator_auto_maneuver
+
+
+@pytest.mark.parametrize("held,attentive", [(False, False), (True, True)])
+def test_fresh_or_attentive_nudge_still_starts(held, attentive):
+  drive = LaneChangeDrive()
+  drive.cs.steeringPressed, drive.cs.steeringTorque = held, 1.
+  drive.step()
+  drive.cs.leftBlinker = True
+  drive.step(attentive=attentive)
+  drive.cs.steeringPressed = True
+  assert drive.step() == log.Desire.laneChangeLeft
+  assert not drive.helper.navigator_auto_maneuver

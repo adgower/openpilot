@@ -231,7 +231,7 @@ class NavigatorLaneChange:
       self.pose_since_ns = 0
 
   def check(self, cs, active, above_speed, in_maneuver, now_ns, valid, model, driver_attentive,
-            driver_monitoring_ns=0, driver_frame_id=0, driver_monitor_state=None) -> tuple[bool, bool]:
+            driver_monitoring_ns=0, driver_frame_id=0, driver_monitor_state=None, steering_was_pressed=False) -> tuple[bool, bool]:
     """Return whether the stock lane-change state may proceed and whether to request a timed start."""
     frame_gap = now_ns - self.last_frame_ns
     self.last_frame_ns = now_ns
@@ -256,9 +256,9 @@ class NavigatorLaneChange:
     one_blinker = cs.leftBlinker != cs.rightBlinker
     first_signal = not self.signal_start_ns and one_blinker
     if first_signal:
-      # A new same-side signal during a maneuver may be confirmed by the
-      # driver after completion. It can never schedule an automatic start.
-      self.confirm_only = in_maneuver
+      # A repeat signal or a manual turn already underway while attention
+      # is unconfirmed needs a release and a fresh, attentive nudge.
+      self.confirm_only = in_maneuver or (steering_was_pressed and cs.steeringPressed and not driver_attentive)
       if not in_maneuver:
         self.left = cs.leftBlinker
       self.signal_start_ns = now_ns

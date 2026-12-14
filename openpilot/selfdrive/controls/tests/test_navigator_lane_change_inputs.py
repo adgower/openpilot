@@ -103,6 +103,26 @@ def test_serialized_lane_prompt(mici, side):
 
 
 @pytest.mark.parametrize("side", ["Left", "Right"])
+def test_mici_blocked_prompt_during_manual_steering(side):
+  sm = Inputs()
+  sm["modelV2"] = camera().modelV2
+  sm["modelV2"].meta.navigatorLaneChangePrompt = "signalAgain"
+  cs = sm["carState"]
+  callback = pre_lane_change_alert(side, mici=True)
+
+  for steering in (False, True, False):
+    cs.steeringPressed = steering
+    alert = callback(None, cs, sm, False, 0, None)
+    assert alert.alert_text_1 == ("Auto Change Blocked" if steering else "Cancel and Signal Again")
+    assert alert.alert_text_2 == "Check Adjacent Lane"
+
+  cs.steeringPressed = True
+  assert pre_lane_change_alert(side)(None, cs, sm, False, 0, None).alert_text_1 == "Cancel and Signal Again"
+  sm["modelV2"].meta.navigatorLaneChangePrompt = "stock"
+  assert callback(None, cs, sm, False, 0, None).alert_text_1 == f"Steer {side}"
+
+
+@pytest.mark.parametrize("side", ["Left", "Right"])
 def test_mici_lane_prompt_follows_persistent_model_frames(side):
   from unittest.mock import patch
 
@@ -128,8 +148,10 @@ def test_mici_lane_prompt_follows_persistent_model_frames(side):
   waiting = title, "Checking Conditions"
   nudge = title, f"If Clear, Nudge {side}"
   with patch.dict(EVENTS[side_event], {ET.WARNING: callback}):
-    for _ in range(12):
-      assert show("laneUnconfirmed") == nudge
+    assert show("laneUnconfirmed") == nudge
+    assert show("attentionUnconfirmed") == waiting
+    for _ in range(11):
+      assert show("laneUnconfirmed") == waiting
       assert show("attentionUnconfirmed") == waiting
     for _ in range(20):  # Re-reading the same model at control rate cannot establish persistence.
       assert show("attentionUnconfirmed", advance_ns=0) == waiting
@@ -139,7 +161,20 @@ def test_mici_lane_prompt_follows_persistent_model_frames(side):
     assert show("waiting") == waiting
     # A momentary tap gets an actionable answer on its first uncertain frame.
     assert show("laneUnconfirmed") == nudge
+    assert show("waiting") == waiting
+    for _ in range(20):
+      assert show("laneUnconfirmed", advance_ns=0) == waiting
+    for _ in range(5):
+      assert show("laneUnconfirmed") == waiting
+    assert show("laneUnconfirmed", advance_ns=49_999_999) == waiting
+    assert show("laneUnconfirmed", advance_ns=1) == nudge
+    assert show("waiting") == waiting
+    assert show("laneUnconfirmed", ticks=2) == nudge
+    assert show("waiting") == waiting
+    assert show("laneUnconfirmed", advance_ns=100_000_000) == nudge
+    assert show("waiting") == waiting
     assert show("signalAgain") == ("Cancel and Signal Again", "Check Adjacent Lane")
+    assert show("laneUnconfirmed") == nudge
     assert show("attentionUnconfirmed") == waiting
     for _ in range(10):
       shown = show("attentionUnconfirmed")

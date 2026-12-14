@@ -242,26 +242,36 @@ def pre_lane_change_alert(side: str, mici: bool = False) -> AlertCallbackType:
     'laneUnconfirmed': prompt(received, f"If Clear, Nudge {side}") if mici else prompt(f"{side} Lane Unconfirmed", ""),
     'attentionUnconfirmed': prompt(received, "Look Ahead When Ready") if mici else prompt("Checking Driver Attention", ""),
   }
+  steering_blocked = prompt("Auto Change Blocked", "Check Adjacent Lane") if mici else None
   previous_sm = None
   last_control_frame = -1
-  first_eof = last_eof = 0
+  first_eof = last_eof = next_nudge_eof = 0
+  last_reason = None
 
   def alert(CP, CS, sm, metric, soft_disable_time, personality):
-    nonlocal previous_sm, last_control_frame, first_eof, last_eof
+    nonlocal previous_sm, last_control_frame, first_eof, last_eof, last_reason, next_nudge_eof
     model = sm['modelV2']
     reason = str(model.meta.navigatorLaneChangePrompt)
-    if mici and reason == 'attentionUnconfirmed':
-      # selfdrived can read a single 20 Hz model report on several 100 Hz control cycles.
-      # Restart after a different event, a skipped model observation, or a new SubMaster.
+    if mici and reason in ('attentionUnconfirmed', 'laneUnconfirmed', 'waiting'):
       eof = model.timestampEof
       if (sm is not previous_sm or not 0 <= sm.frame - last_control_frame <= 1
           or not 0 <= eof - last_eof <= 75_000_000):
+        last_reason, next_nudge_eof = None, 0
+      if reason != last_reason:
         first_eof = eof
-      previous_sm, last_control_frame, last_eof = sm, sm.frame, eof
-      if not first_eof or eof - first_eof < 500_000_000:
+        # Withdraw a nudge immediately. Debounce only its return, using camera time.
+        if last_reason == 'laneUnconfirmed':
+          next_nudge_eof = eof + 300_000_000
+      previous_sm, last_control_frame, last_eof, last_reason = sm, sm.frame, eof, reason
+      if reason == 'attentionUnconfirmed' and (not first_eof or eof - first_eof < 500_000_000):
+        return prompts['waiting']
+      if reason == 'laneUnconfirmed' and eof < next_nudge_eof:
         return prompts['waiting']
     else:
       previous_sm = None
+    # A new signal is still required. Avoid prompting the driver to cancel mid-steer.
+    if steering_blocked is not None and reason == 'signalAgain' and CS is not None and CS.steeringPressed:
+      return steering_blocked
     return prompts.get(reason, stock)
   return alert
 
