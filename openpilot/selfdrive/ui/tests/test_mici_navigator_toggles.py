@@ -9,6 +9,7 @@ from openpilot.common.params import Params, ParamKeyType
 SOURCE = Path(__file__).parents[1] / 'mici/layouts/settings/driving.py'
 KEYS = ('FordPrefSteerAngleCurvature', 'FordPrefLowSpeedGain')
 NUDGELESS = 'FordPrefNudgelessLaneChange'
+ALPHA_SMOOTHING = 'FordPrefAlphaSmoothing'
 
 
 class Widget:
@@ -45,12 +46,12 @@ def layout():
   cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DrivingLayoutMici')
   params = Mock()
   params.get_bool.side_effect = lambda key: key in KEYS
-  state = SimpleNamespace(params=params, started=False, ignition=False, engaged=False,
+  state = SimpleNamespace(params=params, started=False, ignition=False, engaged=False, is_release=False,
                           CP=SimpleNamespace(brand='ford', carFingerprint='LINCOLN_NAVIGATOR_MK4', flags=FordFlags.CANFD,
                                              passive=False, dashcamOnly=False, alphaLongitudinalAvailable=True),
                           add_engaged_transition_callback=Mock(), update_params=Mock(), has_longitudinal_control=True)
   env = {'NavScroller': Nav, 'ui_state': state, 'gui_app': Mock(), 'restart_needed_callback': Mock(), 'FordFlags': FordFlags,
-         'NUDGELESS': NUDGELESS,
+         'NUDGELESS': NUDGELESS, 'ALPHA_SMOOTHING': ALPHA_SMOOTHING,
          'BigMultiParamToggle': Widget, 'BigToggle': Widget, 'BigParamControl': Widget,
          'InitialCruiseSpeedButton': Widget}
   exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), 'exec'), env)
@@ -163,3 +164,52 @@ def test_vision_curve_speed_uses_next_mode_and_preserves_saved_choice(tmp_path):
   state.started = state.ignition = False
   tile.callback(False)
   assert not state.params.get_bool(key) and state.params.get_bool('OnroadCycleRequested')
+
+
+def test_alpha_smoothing_uses_next_mode_without_changing_cruise_selection(tmp_path):
+  obj, state = layout()
+  assert ALPHA_SMOOTHING in obj._navigator_toggles
+  tile = obj._navigator_toggles[ALPHA_SMOOTHING]
+  params = state.params = Params(str(tmp_path))
+  assert params.get_default_value(ALPHA_SMOOTHING) is False
+  params.put_bool('FordPrefVisionCurveSpeed', True, block=True)
+  params.put_bool('AlphaLongitudinalEnabled', True, block=True)
+  state.CP.openpilotLongitudinalControl = False
+  obj._update_toggles()
+  assert tile in obj.widgets and tile.visible() and tile.enabled() and not tile.checked
+  assert tile.value == 'experimental'
+  tile.callback(True)
+  assert Params(str(tmp_path)).get_bool(ALPHA_SMOOTHING) and params.get_bool('OnroadCycleRequested')
+  assert params.get_bool('AlphaLongitudinalEnabled') and params.get_bool('FordPrefVisionCurveSpeed')
+
+  # Switching back to Ford before the next startup must pause the saved experiment.
+  params.remove('OnroadCycleRequested')
+  params.put_bool('AlphaLongitudinalEnabled', False, block=True)
+  state.CP.openpilotLongitudinalControl = True
+  state.has_longitudinal_control = False
+  obj._update_toggles()
+  assert tile.visible() and not tile.enabled() and tile.checked and 'paused' in tile.value
+  tile.callback(False)
+  assert params.get_bool(ALPHA_SMOOTHING) and params.get('OnroadCycleRequested') is None
+  assert not params.get_bool('AlphaLongitudinalEnabled') and params.get_bool('FordPrefVisionCurveSpeed')
+
+
+def test_alpha_smoothing_rejects_onroad_and_unsupported_changes():
+  obj, state = layout()
+  assert ALPHA_SMOOTHING in obj._navigator_toggles
+  tile = obj._navigator_toggles[ALPHA_SMOOTHING]
+  for started, ignition in ((False, True), (True, False), (True, True)):
+    state.started, state.ignition = started, ignition
+    assert tile.visible() and not tile.enabled()
+    tile.callback(True)
+  state.started = state.ignition = False
+  cp = state.CP
+  for field, value in (('brand', 'other'), ('carFingerprint', 'FORD_EXPEDITION_MK4'), ('flags', 0),
+                       ('alphaLongitudinalAvailable', False), ('passive', True), ('dashcamOnly', True)):
+    state.CP = SimpleNamespace(**(vars(cp) | {field: value}))
+    assert not tile.visible() and not tile.enabled()
+    tile.callback(True)
+  for state.CP, state.is_release in ((None, False), (cp, True)):
+    assert not tile.visible() and not tile.enabled()
+    tile.callback(True)
+  state.params.put_bool.assert_not_called()

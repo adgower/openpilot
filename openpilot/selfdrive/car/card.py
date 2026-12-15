@@ -184,6 +184,10 @@ class Car:
       safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
       self.CP.safetyConfigs = [safety_config]
 
+    if controller_available and self.CP.brand == "ford" and self.CP.openpilotLongitudinalControl:
+      from openpilot.selfdrive.car.navigator_alpha_smoothing import create_alpha_smoothing
+      self.CI.CC.alpha_smoothing = create_alpha_smoothing(self.CP, self.params, self.sm)
+
     self.vision_curve = None
     if live_hardware and controller_available and self.params.get_bool("FordPrefVisionCurveSpeed"):
       from openpilot.selfdrive.car.vision_curve_context import VisionCurveContext, supported

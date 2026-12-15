@@ -10,6 +10,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import In
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 NUDGELESS = "FordPrefNudgelessLaneChange"
+ALPHA_SMOOTHING = "FordPrefAlphaSmoothing"
 
 
 class DrivingLayoutMici(NavScroller):
@@ -28,6 +29,10 @@ class DrivingLayoutMici(NavScroller):
        "Adjust the Ford cruise set speed for bends. Ford controls gas and braking.\n" +
        "Park and turn the ignition off. Find Alpha longitudinal in Settings > Developer.\n" +
        "This preference stays saved while Alpha is selected."),
+      (ALPHA_SMOOTHING, "Alpha\nsmoothing", "experimental",
+       "Try gentler acceleration when following on the highway.\n" +
+       "Requires Alpha longitudinal in Settings > Developer.\n" +
+       "Change with ignition off. Applies next drive and pauses with Ford ACC."),
       ("FordPrefLowSpeedGain", "navigator\nlow-speed trial", "requires pinion", ""),
       (NUDGELESS, "nudgeless\nlane changes", "0.5 s signal delay",
        "Check the adjacent lane before signaling.\n" +
@@ -40,6 +45,7 @@ class DrivingLayoutMici(NavScroller):
       item.set_enabled(lambda param=key: self._navigator_toggle_supported(param))
       self._navigator_toggles[key] = item
     self._navigator_toggles[NUDGELESS].set_visible(lambda: self._navigator_vehicle_supports(NUDGELESS))
+    self._navigator_toggles[ALPHA_SMOOTHING].set_visible(lambda: self._navigator_vehicle_supports(ALPHA_SMOOTHING))
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -101,6 +107,7 @@ class DrivingLayoutMici(NavScroller):
     alpha_selected = (ui_state.CP is not None and ui_state.CP.carFingerprint == "LINCOLN_NAVIGATOR_MK4"
                       and ui_state.CP.alphaLongitudinalAvailable and ui_state.has_longitudinal_control)
     curve_speed.set_value("paused for Alpha" if alpha_selected else "OEM ACC • mph only")
+    self._navigator_toggles[ALPHA_SMOOTHING].set_value("experimental" if alpha_selected else "paused for Ford")
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
@@ -111,11 +118,14 @@ class DrivingLayoutMici(NavScroller):
     cp = ui_state.CP
     return (cp is not None and cp.brand == "ford" and cp.carFingerprint == "LINCOLN_NAVIGATOR_MK4"
             and bool(cp.flags & FordFlags.CANFD)
+            and (key != ALPHA_SMOOTHING or (cp.alphaLongitudinalAvailable and not ui_state.is_release and not cp.passive and not cp.dashcamOnly))
             and (key != NUDGELESS or (bool(cp.flags & FordFlags.HAS_BSM) and not cp.passive and not cp.dashcamOnly))
             and (key != "FordPrefVisionCurveSpeed" or not ui_state.has_longitudinal_control))
 
   def _navigator_toggle_supported(self, key):
-    if key in (NUDGELESS, "FordPrefVisionCurveSpeed") and ui_state.ignition:
+    if key in (NUDGELESS, "FordPrefVisionCurveSpeed", ALPHA_SMOOTHING) and ui_state.ignition:
+      return False
+    if key == ALPHA_SMOOTHING and not ui_state.has_longitudinal_control:
       return False
     return not ui_state.started and self._navigator_vehicle_supports(key)
 

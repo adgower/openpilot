@@ -2,13 +2,22 @@
 
 Park with the ignition off and wait for the home screen. Use **Settings → Developer → Alpha longitudinal** to choose who controls gas and braking on the next drive.
 
-| Alpha longitudinal | Settings → Driving → Vision curve speed | What to expect |
-| --- | --- | --- |
-| Off | On | Ford ACC controls gas and braking. Vision Curve Speed can adjust the cruise set speed with SET− and SET+ in mph. |
-| Off | Off | Ford ACC controls gas and braking without automatic curve speed adjustments. |
-| On | Paused | The openpilot controller handles gas and braking. Enabling Alpha may disable automatic emergency braking. Read the confirmation screen before accepting. |
+The two optional switches are under **Settings → Driving**. Read the existing Alpha warning before accepting. Enabling Alpha may disable automatic emergency braking.
 
-To return to Ford ACC, switch Alpha off. Your Vision Curve Speed preference stays saved. Neither switch changes steering settings. The Alpha selection normally survives a reboot on this development branch. A release build or an unrecognized vehicle can clear it, so check the selection again after updates or a failed vehicle match.
+| Alpha longitudinal | Vision curve speed | Alpha smoothing | What to expect |
+| --- | --- | --- | --- |
+| Off | On | Paused | Ford ACC controls gas and braking. Vision Curve Speed can adjust the cruise set speed with SET− and SET+ in mph. |
+| Off | Off | Paused | Ford ACC controls gas and braking without automatic curve speed adjustments. |
+| On | Paused | Off | The existing Navigator Alpha controller handles gas and braking. |
+| On | Paused | On | Experimental gentler throttle increases while following a steady lead at highway speeds. |
+
+To return to Ford ACC, switch Alpha off. Vision Curve Speed and Alpha smoothing each remember their last selection. Neither changes steering settings. A release build or an unrecognized vehicle can clear the Alpha selection, so check it again after updates or a failed vehicle match.
+
+### Alpha smoothing experiment
+
+The switch defaults off. On the native Navigator development build, the experiment starts looking for a steady lead above 50 mph and drops out below 45 mph. It requires at least 0.2 seconds of fresh, consistent observations. A closing lead, driver override, or loss of valid tracking stops new smoothing. The normal throttle rise limit still applies as the command catches up.
+
+Following the [BluePilot highway approach](https://github.com/ford-op/opendbc/blob/26727d5451954bb9ee9a055334d4b115aad99b99/opendbc/sunnypilot/car/ford/bluepilot/longitudinal_ext.py#L53-L111), this version eases the final part of small positive propulsion increases. It can lower a request by up to 0.02 m/s². It retains the Navigator's braking, precharge and measured brake-release logic. The controller reports actual gas and separately tracks the original ramp for the integral calculation. This experiment has only been evaluated in local replay. A smoother ride remains unverified.
 
 ### Navigator baseline, December 7
 
