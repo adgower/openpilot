@@ -1,3 +1,15 @@
+### Choosing cruise control on a comma 4
+
+Park with the ignition off and wait for the home screen. Use **Settings → Developer → Alpha longitudinal** to choose who controls gas and braking on the next drive.
+
+| Alpha longitudinal | Settings → Driving → Vision curve speed | What to expect |
+| --- | --- | --- |
+| Off | On | Ford ACC controls gas and braking. Vision Curve Speed can adjust the cruise set speed with SET− and SET+ in mph. |
+| Off | Off | Ford ACC controls gas and braking without automatic curve speed adjustments. |
+| On | Paused | The openpilot controller handles gas and braking. Enabling Alpha may disable automatic emergency braking. Read the confirmation screen before accepting. |
+
+To return to Ford ACC, switch Alpha off. Your Vision Curve Speed preference stays saved. Neither switch changes steering settings. The Alpha selection normally survives a reboot on this development branch. A release build or an unrecognized vehicle can clear it, so check the selection again after updates or a failed vehicle match.
+
 ### Navigator baseline, December 7
 
 **Settings → Device → firmware report** on comma 4 shows the Ford steering module's strategy (F188), data file (F10A), calibration (F124) and your dongle ID after the car has been recognized. While parked on Wi-Fi, review the preview and tap **send to BluePilot** to contribute to their firmware coverage check. The submission includes the first 12 VIN characters, dongle ID, vehicle fingerprint, module part numbers, and software build. After it is accepted, BluePilot asks contributors to post their dongle ID in Discord’s **#tuning-database**. The report sends no drive recordings and does not apply a steering tune. [BluePilot’s reporting instructions](https://github.com/BluePilotDev/bluepilot/issues/362)

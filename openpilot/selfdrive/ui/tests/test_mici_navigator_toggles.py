@@ -24,6 +24,9 @@ class Widget:
   def set_checked(self, checked):
     self.checked = checked
 
+  def set_value(self, value):
+    self.value = value
+
   def set_enabled(self, enabled):
     self.enabled = enabled
 
@@ -44,7 +47,7 @@ def layout():
   params.get_bool.side_effect = lambda key: key in KEYS
   state = SimpleNamespace(params=params, started=False, ignition=False, engaged=False,
                           CP=SimpleNamespace(brand='ford', carFingerprint='LINCOLN_NAVIGATOR_MK4', flags=FordFlags.CANFD,
-                                             passive=False, dashcamOnly=False),
+                                             passive=False, dashcamOnly=False, alphaLongitudinalAvailable=True),
                           add_engaged_transition_callback=Mock(), update_params=Mock(), has_longitudinal_control=True)
   env = {'NavScroller': Nav, 'ui_state': state, 'gui_app': Mock(), 'restart_needed_callback': Mock(), 'FordFlags': FordFlags,
          'NUDGELESS': NUDGELESS,
@@ -55,7 +58,7 @@ def layout():
 
 
 def test_controls_present_and_refresh_enabled_values():
-  obj, state = layout()
+  obj, _ = layout()
   registered = dict(obj._refresh_toggles)
   for key in KEYS:
     assert key in registered
@@ -130,3 +133,33 @@ def test_nudgeless_refuses_onroad_and_unsupported_vehicles():
   assert not tile.visible() and not tile.enabled()
   tile.callback(True)
   state.params.put_bool.assert_not_called()
+
+
+def test_vision_curve_speed_uses_next_mode_and_preserves_saved_choice(tmp_path):
+  obj, state = layout()
+  state.params = Params(str(tmp_path))
+  key = 'FordPrefVisionCurveSpeed'
+  tile = obj._navigator_toggles[key]
+  state.params.put_bool(key, True, block=True)
+
+  # CarParams still describes the last drive when switching modes offroad.
+  state.CP.openpilotLongitudinalControl = False
+  state.has_longitudinal_control = True
+  obj._update_toggles()
+  assert tile.value == 'paused for Alpha' and tile.checked and not tile.enabled()
+  tile.callback(False)
+  assert state.params.get_bool(key) and state.params.get('OnroadCycleRequested') is None
+
+  state.CP.openpilotLongitudinalControl = True
+  state.has_longitudinal_control = False
+  obj._update_toggles()
+  assert tile.value == 'OEM ACC • mph only' and tile.checked and tile.enabled()
+  for started, ignition in ((False, True), (True, True), (True, False)):
+    state.started, state.ignition = started, ignition
+    assert not tile.enabled()
+    tile.callback(False)
+    assert state.params.get_bool(key) and state.params.get('OnroadCycleRequested') is None
+
+  state.started = state.ignition = False
+  tile.callback(False)
+  assert not state.params.get_bool(key) and state.params.get_bool('OnroadCycleRequested')

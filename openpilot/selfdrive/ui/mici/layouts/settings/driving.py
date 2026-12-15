@@ -24,7 +24,10 @@ class DrivingLayoutMici(NavScroller):
     self._navigator_toggles = {}
     for key, title, subtitle, description in (
       ("FordPrefSteerAngleCurvature", "use pinion\nyaw sensor", "offroad only", ""),
-      ("FordPrefVisionCurveSpeed", "vision curve\nspeed", "OEM ACC • mph only", ""),
+      ("FordPrefVisionCurveSpeed", "vision curve\nspeed", "OEM ACC • mph only",
+       "Adjust the Ford cruise set speed for bends. Ford controls gas and braking.\n" +
+       "Park and turn the ignition off. Find Alpha longitudinal in Settings > Developer.\n" +
+       "This preference stays saved while Alpha is selected."),
       ("FordPrefLowSpeedGain", "navigator\nlow-speed trial", "requires pinion", ""),
       (NUDGELESS, "nudgeless\nlane changes", "0.5 s signal delay",
        "Check the adjacent lane before signaling.\n" +
@@ -93,6 +96,12 @@ class DrivingLayoutMici(NavScroller):
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
 
+    # The saved selection can differ from the last drive's CarParams until the next start.
+    curve_speed = self._navigator_toggles["FordPrefVisionCurveSpeed"]
+    alpha_selected = (ui_state.CP is not None and ui_state.CP.carFingerprint == "LINCOLN_NAVIGATOR_MK4"
+                      and ui_state.CP.alphaLongitudinalAvailable and ui_state.has_longitudinal_control)
+    curve_speed.set_value("paused for Alpha" if alpha_selected else "OEM ACC • mph only")
+
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
@@ -103,10 +112,12 @@ class DrivingLayoutMici(NavScroller):
     return (cp is not None and cp.brand == "ford" and cp.carFingerprint == "LINCOLN_NAVIGATOR_MK4"
             and bool(cp.flags & FordFlags.CANFD)
             and (key != NUDGELESS or (bool(cp.flags & FordFlags.HAS_BSM) and not cp.passive and not cp.dashcamOnly))
-            and (key != "FordPrefVisionCurveSpeed" or not cp.openpilotLongitudinalControl))
+            and (key != "FordPrefVisionCurveSpeed" or not ui_state.has_longitudinal_control))
 
   def _navigator_toggle_supported(self, key):
-    return not ui_state.started and (key != NUDGELESS or not ui_state.ignition) and self._navigator_vehicle_supports(key)
+    if key in (NUDGELESS, "FordPrefVisionCurveSpeed") and ui_state.ignition:
+      return False
+    return not ui_state.started and self._navigator_vehicle_supports(key)
 
   def _on_navigator_toggle(self, state: bool, key: str):
     if not self._navigator_toggle_supported(key):
