@@ -8,16 +8,19 @@ from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, USB_DEVICES_PATH
 MODELS_DIR = Path(__file__).resolve().parent / 'models'
 
 
-def modeld_pkl_path(chestnut: bool):
+def model_path(name: str, chestnut: bool = False):
   prefix = 'big_' if chestnut else ''
-  return MODELS_DIR / f'{prefix}driving_tinygrad.pkl'
+  return MODELS_DIR / f'{prefix}{name}_tinygrad.safetensors'
 
-def load_oob(path, chestnut=False):
+def load_model(name: str, chestnut: bool = False):
   from tinygrad import Context
   device = 'USB+AMD:LLVM' if chestnut else 'QCOM:IR3' if AGNOS else 'METAL' if sys.platform == 'darwin' else 'CPU:LLVM'
   with Context(DEV=device):
-    from tinygrad_repo.examples.openpilot.helpers import load_pickle
-    return load_pickle(path, out_of_band=True)
+    from tinygrad_repo.examples.openpilot.helpers import load_artifact, retarget
+    artifact = load_artifact(model_path(name, chestnut))
+    if chestnut:
+      retarget(artifact['run'])
+    return artifact
 
 def chestnut_present() -> bool:
   for d in USB_DEVICES_PATH.glob("*"):
@@ -40,5 +43,6 @@ def wait_for_chestnut(timeout: float = 10.) -> None:
 
 def chestnut_compiled() -> bool:
   # A source checkout can still contain Git LFS pointers for the model or either camera warp.
-  paths = (modeld_pkl_path(chestnut=True), *(MODELS_DIR / f'big_driving_warp_{size}_tinygrad.pkl' for size in ('1344x760', '1928x1208')))
+  names = ('driving', 'driving_warp_1344x760', 'driving_warp_1928x1208')
+  paths = (model_path(name, chestnut=True) for name in names)
   return all(path.is_file() and path.stat().st_size > 1024 for path in paths)
