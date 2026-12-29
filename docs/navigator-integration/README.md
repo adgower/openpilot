@@ -1,8 +1,14 @@
+### Navigator baseline, December 28
+
+The baseline incorporates [openpilot master 8acf04083](https://github.com/commaai/openpilot/commit/8acf04083f23506c550aec6d19a8725c7c90a737) and retains [Navigator opendbc 762e13e5e](https://github.com/adgower/opendbc/commit/762e13e5e6dee29e0eb3bf40cbb9b03687676122). The 1.20/0.97 steering settings, Panda limits and choice of cruise controller are unchanged.
+
+**Settings → Driving → Blendful** adds an optional lane-centering trial on comma 4. It defaults off. With ignition off, change the switch for the next drive. [How it works, when it pauses and what replay showed](BLENDFUL.md).
+
 ### Choosing cruise control on a comma 4
 
 Park with the ignition off and wait for the home screen. Use **Settings → Developer → Alpha longitudinal** to choose who controls gas and braking on the next drive.
 
-The two optional switches are under **Settings → Driving**. Read the existing Alpha warning before accepting. Enabling Alpha may disable automatic emergency braking.
+The two cruise switches are under **Settings → Driving**. Read the existing Alpha warning before accepting. Enabling Alpha may disable automatic emergency braking.
 
 | Alpha longitudinal | Vision curve speed | Alpha smoothing | What to expect |
 | --- | --- | --- | --- |

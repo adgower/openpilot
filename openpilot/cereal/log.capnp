@@ -1145,6 +1145,7 @@ struct ModelDataV2 {
     laneChangeState @8 :LaneChangeState;
     laneChangeDirection @9 :LaneChangeDirection;
     navigatorLaneChangePrompt @10 :NavigatorLaneChangePrompt;
+    navigatorBlendfulAccel @11 :Float32;  # suggested lateral adjustment in m/s², zero when inactive
 
     enum NavigatorLaneChangePrompt {
       stock @0;

@@ -39,6 +39,7 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LANE_CHANGE_SPEED_MIN
+from openpilot.selfdrive.controls.lib import navigator_blendful
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -74,6 +75,16 @@ def navigator_lane_change_inputs_valid(sm, model_msg, now_ns: int) -> bool:
 
 def navigator_driver_attentive(dm) -> bool:
   return dm.activePolicy == "vision" and dm.visionPolicyState.faceDetected and not dm.visionPolicyState.isDistracted
+
+
+def navigator_blendful_ready(sm, model_msg, now_ns: int) -> bool:
+  lat = sm["controlsState"].lateralControlState
+  return (sm["carControl"].latActive and sm.all_checks(["controlsState", "extrinsicsCalibration"])
+          and lat.which() == "angleState" and lat.angleState.active and not lat.angleState.saturated
+          and 0 <= now_ns - sm.logMonoTime["controlsState"] <= navigator_blendful.MAX_FRAME_AGE_NS
+          and navigator_lane_change_inputs_valid(sm, model_msg, now_ns)
+          and navigator_driver_attentive(sm["driverMonitoringState"])
+          and sm["extrinsicsCalibration"].calStatus == "calibrated")
 
 
 def navigator_desire_for_model(dh, sm, previous_model_msg, frame_eof_ns: int, now_ns: int, frame_id: int = 0):
@@ -290,6 +301,12 @@ class ModelState:
     self.prev_desire[:] = 0
 
 
+def model_submaster() -> SubMaster:
+  # Camera frames clock this loop. We can sample 100 Hz controls messages only at that rate.
+  return SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
+                    "carControl", "controlsState", "lateralDelay"], frequency=ModelConstants.MODEL_RUN_FREQ)
+
+
 def main(demo=False):
   cloudlog.warning("modeld init")
 
@@ -367,8 +384,7 @@ def main(demo=False):
   # messaging
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
-  sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+  sm = model_submaster()
 
   publish_state = PublishState()
   params = Params()
@@ -399,6 +415,9 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper(navigator_nudgeless=not demo and navigator_nudgeless_enabled(CP, params))
+  blendful = None
+  if not demo and navigator_blendful.supported(CP) and params.get_bool(navigator_blendful.KEY):
+    blendful = navigator_blendful.NavigatorBlendful()
   modelv2_send = None
 
   while True:
@@ -535,6 +554,12 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
+      if blendful is not None:
+        # Publish a separate suggestion. Never feed it back into prev_action or the planner.
+        eligible = (desire == log.Desire.none and not vipc_dropped_frames
+                    and navigator_blendful_ready(sm, modelv2_send, time.monotonic_ns()))
+        modelv2_send.modelV2.meta.navigatorBlendfulAccel = blendful.update(modelv2_send.modelV2, sm["carState"], eligible)
+
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
       pm.send('modelV2', modelv2_send)
@@ -544,6 +569,8 @@ def main(demo=False):
       # A failed pass can leave the new model without the old rising-edge
       # history. A Navigator repeat or automatic pulse needs a fresh signal.
       DH.cancel_navigator_maneuver()
+      if blendful is not None:
+        blendful.reset()
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

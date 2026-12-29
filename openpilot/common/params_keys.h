@@ -36,6 +36,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FordPrefVisionCurveSpeed", {PERSISTENT, BOOL, "0"}},
     {"FordPrefAlphaSmoothing", {PERSISTENT | DEVELOPMENT_ONLY, BOOL, "0"}},
     {"FordPrefNudgelessLaneChange", {PERSISTENT, BOOL, "0"}},
+    {"FordPrefBlendful", {PERSISTENT, BOOL, "0"}},
     {"FordPrefHighSpeedTracking", {PERSISTENT, BOOL, "0"}},
     {"FordPrefRollAwareMapping", {PERSISTENT, BOOL, "0"}},
     {"FordPrefPersistentTracking", {PERSISTENT, BOOL, "0"}},

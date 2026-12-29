@@ -10,6 +10,7 @@ SOURCE = Path(__file__).parents[1] / 'mici/layouts/settings/driving.py'
 KEYS = ('FordPrefSteerAngleCurvature', 'FordPrefLowSpeedGain')
 NUDGELESS = 'FordPrefNudgelessLaneChange'
 ALPHA_SMOOTHING = 'FordPrefAlphaSmoothing'
+BLENDFUL = 'FordPrefBlendful'
 
 
 class Widget:
@@ -48,10 +49,11 @@ def layout():
   params.get_bool.side_effect = lambda key: key in KEYS
   state = SimpleNamespace(params=params, started=False, ignition=False, engaged=False, is_release=False,
                           CP=SimpleNamespace(brand='ford', carFingerprint='LINCOLN_NAVIGATOR_MK4', flags=FordFlags.CANFD,
-                                             passive=False, dashcamOnly=False, alphaLongitudinalAvailable=True),
+                                             passive=False, dashcamOnly=False, alphaLongitudinalAvailable=True,
+                                             fingerprintSource='fw', fuzzyFingerprint=False),
                           add_engaged_transition_callback=Mock(), update_params=Mock(), has_longitudinal_control=True)
   env = {'NavScroller': Nav, 'ui_state': state, 'gui_app': Mock(), 'restart_needed_callback': Mock(), 'FordFlags': FordFlags,
-         'NUDGELESS': NUDGELESS, 'ALPHA_SMOOTHING': ALPHA_SMOOTHING,
+         'NUDGELESS': NUDGELESS, 'ALPHA_SMOOTHING': ALPHA_SMOOTHING, 'BLENDFUL': BLENDFUL,
          'BigMultiParamToggle': Widget, 'BigToggle': Widget, 'BigParamControl': Widget,
          'InitialCruiseSpeedButton': Widget}
   exec(compile(ast.Module(body=[cls], type_ignores=[]), str(SOURCE), 'exec'), env)
@@ -106,6 +108,45 @@ def test_nudgeless_default_and_persistence_without_restart(tmp_path):
     assert params.get('OnroadCycleRequested') is None
     obj._update_toggles()
     assert tile.checked is value
+
+
+def test_blendful_saved_for_next_drive_independent_of_cruise(tmp_path):
+  obj, state = layout()
+  state.params = Params(str(tmp_path))
+  tile = obj._navigator_toggles[BLENDFUL]
+  assert tile in obj.widgets and not tile.checked and state.params.get_default_value(BLENDFUL) is False
+  state.params.put_bool("FordPrefVisionCurveSpeed", True, block=True)
+  for alpha in (False, True):
+    state.has_longitudinal_control = alpha
+    for value in (True, False):
+      assert tile.visible() and tile.enabled()
+      tile.callback(value)
+      obj._update_toggles()
+      assert tile.checked is value and Params(str(tmp_path)).get_bool(BLENDFUL) is value
+      assert state.params.get_bool("FordPrefVisionCurveSpeed") and state.params.get("OnroadCycleRequested") is None
+
+
+def test_blendful_requires_offroad_and_exact_navigator():
+  obj, state = layout()
+  tile = obj._navigator_toggles[BLENDFUL]
+  for state.started, state.ignition in ((False, True), (True, False), (True, True)):
+    assert tile.visible() and not tile.enabled()
+    tile.callback(True)
+  state.started = state.ignition = False
+  state.engaged = True
+  assert not tile.enabled()
+  tile.callback(True)
+  state.engaged = False
+  cp = state.CP
+  for field, value in [('flags', 0), ('passive', True), ('dashcamOnly', True), ('fingerprintSource', 'can'),
+                       ('fuzzyFingerprint', True), ('carFingerprint', 'FORD_EXPEDITION_MK4')]:
+    state.CP = SimpleNamespace(**(vars(cp) | {field: value}))
+    assert not tile.visible() and not tile.enabled()
+    tile.callback(True)
+  state.CP = None
+  assert not tile.visible() and not tile.enabled()
+  tile.callback(True)
+  state.params.put_bool.assert_not_called()
 
 
 def test_nudgeless_refuses_onroad_and_unsupported_vehicles():

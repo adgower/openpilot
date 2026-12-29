@@ -49,9 +49,18 @@ def supported(cp):
   return cp.brand == "ford" and cp.carFingerprint == "LINCOLN_NAVIGATOR_MK4" and bool(cp.flags & 1) and not cp.openpilotLongitudinalControl
 
 
-def opening_load(now_ns, speed, requested_curvature, raw_load, compensated_load, motion):
+def opening_load(now_ns, speed, requested_curvature, raw_load, compensated_load, motion, *, model=None):
   """Reconcile Ford yaw with independently calibrated gyro for one bend-exit step."""
   fallback = abs(raw_load)
+  requested = requested_curvature * speed * speed
+  if model is not None and model.meta.navigatorBlendfulAccel:
+    # A centering adjustment may veto a SET+, but must not earn one by
+    # reducing the model's original steering demand, even on gyro dropout.
+    original = model.action.desiredCurvature * speed * speed
+    if not all(map(math.isfinite, (requested, original, model.meta.navigatorBlendfulAccel))):
+      return math.inf, False
+    requested = max(abs(requested), abs(original))
+    fallback = max(fallback, requested)
   if (not motion['valid'] or not 0 < motion['sample_ns'] <= motion['received_ns'] <= now_ns or
       now_ns - motion['sample_ns'] > 100_000_000 or not math.isfinite(raw_load)):
     return fallback, False
@@ -59,7 +68,6 @@ def opening_load(now_ns, speed, requested_curvature, raw_load, compensated_load,
   # Ford and the calibrated openpilot gyro use opposite turn directions.
   gyro_load = motion['yaw_rate'] * speed
   uncertainty = motion['yaw_std'] * speed
-  requested = requested_curvature * speed * speed
   if not all(map(math.isfinite, (gyro_load, uncertainty, requested))) or not 0 <= motion['yaw_std'] <= .03:
     return fallback, False
   measured = max(abs(compensated_load), abs(gyro_load) + uncertainty, abs(requested))
@@ -298,7 +306,7 @@ class VisionCurveContext:
         opening_lead_lateral_accel = speed * math.radians(comp_dps)
         if check_load and motion['generation'] == self.motion.generation:
           lateral_accel, corroborated = opening_load(now_ns, speed, control.actuators.curvature, lateral_accel,
-                                                    opening_lead_lateral_accel, motion)
+                                                    opening_lead_lateral_accel, motion, model=sm["modelV2"])
           if corroborated:
             opening_motion_generation = motion['generation']
     allow_final_restore = True

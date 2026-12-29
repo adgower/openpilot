@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import In
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 NUDGELESS = "FordPrefNudgelessLaneChange"
 ALPHA_SMOOTHING = "FordPrefAlphaSmoothing"
+BLENDFUL = "FordPrefBlendful"
 
 
 class DrivingLayoutMici(NavScroller):
@@ -39,6 +40,10 @@ class DrivingLayoutMici(NavScroller):
        "With steering assist active, a lane change can start after 0.5 seconds.\n" +
        "If you see a blind-spot warning, cancel the signal. Check the lane and signal again.\n" +
        "Changes apply next drive."),
+      (BLENDFUL, "Blendful", "lane centering trial",
+       "Gently adjust steering toward the lane center when both lines are clear.\n" +
+       "Pauses when you steer, signal or change lanes. Keep watching the road and be ready to steer.\n" +
+       "Change with ignition off. Applies next drive."),
     ):
       item = BigToggle(title, subtitle, description=description, initial_state=ui_state.params.get_bool(key),
                        toggle_callback=lambda state, param=key: self._on_navigator_toggle(state, param))
@@ -46,6 +51,7 @@ class DrivingLayoutMici(NavScroller):
       self._navigator_toggles[key] = item
     self._navigator_toggles[NUDGELESS].set_visible(lambda: self._navigator_vehicle_supports(NUDGELESS))
     self._navigator_toggles[ALPHA_SMOOTHING].set_visible(lambda: self._navigator_vehicle_supports(ALPHA_SMOOTHING))
+    self._navigator_toggles[BLENDFUL].set_visible(lambda: self._navigator_vehicle_supports(BLENDFUL))
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -120,10 +126,13 @@ class DrivingLayoutMici(NavScroller):
             and bool(cp.flags & FordFlags.CANFD)
             and (key != ALPHA_SMOOTHING or (cp.alphaLongitudinalAvailable and not ui_state.is_release and not cp.passive and not cp.dashcamOnly))
             and (key != NUDGELESS or (bool(cp.flags & FordFlags.HAS_BSM) and not cp.passive and not cp.dashcamOnly))
+            and (key != BLENDFUL or (not cp.passive and not cp.dashcamOnly and cp.fingerprintSource == "fw" and not cp.fuzzyFingerprint))
             and (key != "FordPrefVisionCurveSpeed" or not ui_state.has_longitudinal_control))
 
   def _navigator_toggle_supported(self, key):
-    if key in (NUDGELESS, "FordPrefVisionCurveSpeed", ALPHA_SMOOTHING) and ui_state.ignition:
+    if key == BLENDFUL and ui_state.engaged:
+      return False
+    if key in (NUDGELESS, "FordPrefVisionCurveSpeed", ALPHA_SMOOTHING, BLENDFUL) and ui_state.ignition:
       return False
     if key == ALPHA_SMOOTHING and not ui_state.has_longitudinal_control:
       return False
@@ -134,5 +143,5 @@ class DrivingLayoutMici(NavScroller):
       self._navigator_toggles[key].set_checked(ui_state.params.get_bool(key))
       return
     ui_state.params.put_bool(key, state, block=True)
-    if key != NUDGELESS:
+    if key not in (NUDGELESS, BLENDFUL):
       ui_state.params.put_bool("OnroadCycleRequested", True, block=True)
