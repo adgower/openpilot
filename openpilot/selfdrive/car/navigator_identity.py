@@ -1,4 +1,4 @@
-from capnp import KjException
+from fastcapnp import KjException
 
 from opendbc.car.ford.values import CAR
 from opendbc.car.fw_versions import match_fw_to_car
